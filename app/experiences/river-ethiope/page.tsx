@@ -93,8 +93,8 @@ export default async function RiverEthiopePage() {
               title="River Ethiope"
               subtitle="Abraka, Delta State"
               assets={riverAssets}
-              aspectClass="aspect-[4/5]"
-              maxWidthClass="max-w-2xl"
+              aspectClass="aspect-[4/3] sm:aspect-[5/4]"
+              maxWidthClass="max-w-none"
             />
           </div>
         </div>

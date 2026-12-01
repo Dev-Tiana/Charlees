@@ -1,6 +1,28 @@
 import type { Metadata } from 'next';
+import { IBM_Plex_Mono, Manrope, Playfair_Display } from 'next/font/google';
 import './globals.css';
 import { HotelDataService } from '@/lib/services/hotel-data-service';
+
+const playfairDisplay = Playfair_Display({
+  subsets: ['latin'],
+  weight: ['400', '500', '600', '700'],
+  variable: '--font-display',
+  display: 'swap',
+});
+
+const manrope = Manrope({
+  subsets: ['latin'],
+  weight: ['400', '500', '600', '700'],
+  variable: '--font-sans',
+  display: 'swap',
+});
+
+const ibmPlexMono = IBM_Plex_Mono({
+  subsets: ['latin'],
+  weight: ['400', '500', '600'],
+  variable: '--font-mono',
+  display: 'swap',
+});
 
 const siteUrl =
   process.env.NEXT_PUBLIC_SITE_URL ||
@@ -11,7 +33,7 @@ export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
   title: {
     default: 'Charlees Hotel and Suites Abraka Delta State',
-    template: '%s Charlees Hotel and Suites',
+    template: '%s | Charlees Hotel and Suites',
   },
   description:
     'Welcome to Charlees Hotel and Suites in Abraka Delta State Nigeria. Explore our rooms and suites, view live availability, and make direct reservations.',
@@ -80,7 +102,10 @@ export default async function RootLayout({
   };
 
   return (
-    <html lang="en">
+    <html
+      lang="en"
+      className={`${playfairDisplay.variable} ${manrope.variable} ${ibmPlexMono.variable}`}
+    >
       <body className="min-h-screen bg-[#FAF9F6] text-[#171614] font-sans antialiased" suppressHydrationWarning>
         <script
           type="application/ld+json"

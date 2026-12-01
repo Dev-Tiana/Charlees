@@ -191,9 +191,9 @@ export default async function McCarthyBeachPage() {
             subtitle="Gordon Resort Hotel · Abraka"
             assets={beachAssets}
             sectionKey="exp_mccarthy_beach"
-            aspectClass="aspect-[16/10]"
+            aspectClass="aspect-[4/3] sm:aspect-[16/10]"
             maxWidthClass="max-w-none"
-            fitMode="contain"
+            fitMode="cover"
             enableLightbox
             emptyFallback={
               <div className="border border-[#E6E1D8] bg-white p-8 sm:p-14 lg:p-16 grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">

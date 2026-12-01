@@ -6,26 +6,21 @@ import { MediaFrame } from '@/components/public/MediaFrame';
 import { ExperienceMediaGallery } from '@/components/public/ExperienceMediaGallery';
 import { HeroBackgroundVideo } from '@/components/public/HeroBackgroundVideo';
 import { RooftopVideoPlayer } from '@/components/public/RooftopVideoPlayer';
-import { RoomShowcaseAndBooking } from '@/components/public/RoomShowcaseAndBooking';
+import { RoomCardGrid } from '@/components/public/RoomCardGrid';
 import {
   EditorialReveal,
   HeroEntrance,
 } from '@/components/public/EditorialMotion';
 import { HotelDataService } from '@/lib/services/hotel-data-service';
-import { getLagosDateString, getLagosTomorrowDateString } from '@/lib/timezone';
 
-export const dynamic = 'force-dynamic';
+export const revalidate = 60;
 
 export default async function HomePage() {
-  const today = getLagosDateString();
-  const tomorrow = getLagosTomorrowDateString();
-
-  const [categories, media, settings, facilities, initialAvailability] = await Promise.all([
+  const [categories, media, settings, facilities] = await Promise.all([
     HotelDataService.getRoomCategories(),
     HotelDataService.getMediaAssets(true),
     HotelDataService.getHotelSettings(),
     HotelDataService.getFacilities(),
-    HotelDataService.checkAvailability(today, tomorrow),
   ]);
 
   const heroPrimaryVideos = media
@@ -77,9 +72,6 @@ export default async function HomePage() {
     (m) => m.section_key.startsWith('room_') || Boolean(m.category_slug)
   );
 
-  const onlinePaystackEnabled = Boolean(process.env.PAYSTACK_SECRET_KEY);
-  const isDevelopmentMode = HotelDataService.isDevelopmentMockMode();
-
   return (
     <PublicShell>
       <main>
@@ -124,7 +116,7 @@ export default async function HomePage() {
                   </Link>
                 </div>
 
-                <p className="mt-6 pr-16 sm:pr-28 flex items-start gap-2 text-xs text-[#FAF9F6] [text-shadow:0_2px_10px_rgba(0,0,0,0.85)]">
+                <p className="mt-6 flex items-start gap-2 text-xs text-[#FAF9F6] [text-shadow:0_2px_10px_rgba(0,0,0,0.85)]">
                   <MapPin className="w-3.5 h-3.5 mt-0.5 text-[#F3D896] shrink-0" aria-hidden="true" />
                   <span>{settings.hotel_profile.address}</span>
                 </p>
@@ -209,19 +201,7 @@ export default async function HomePage() {
               </Link>
             </EditorialReveal>
 
-            <RoomShowcaseAndBooking
-              categories={categories}
-              media={roomMedia}
-              initialToday={today}
-              initialTomorrow={tomorrow}
-              initialAvailability={initialAvailability}
-              bankDetails={settings.hotel_profile}
-              onlinePaystackEnabled={onlinePaystackEnabled}
-              advanceDaysRequired={settings.cancellation_policy.advanceDaysRequired}
-              sameDayWindowMinutes={settings.cancellation_policy.sameDayWindowMinutes}
-              expandAllOnMount={true}
-              isDevelopmentMode={isDevelopmentMode}
-            />
+            <RoomCardGrid categories={categories} media={roomMedia} />
           </div>
         </section>
 
@@ -234,8 +214,8 @@ export default async function HomePage() {
                   title={poolFacility?.name || 'The Swimming Pool'}
                   subtitle="Hotel Facility · Swimming Pool"
                   assets={poolAssets}
-                  aspectClass="aspect-[4/5]"
-                  maxWidthClass="max-w-2xl lg:mx-0"
+                  aspectClass="aspect-[4/3] sm:aspect-[5/4]"
+                  maxWidthClass="max-w-none"
                   tone="dark"
                 />
               </EditorialReveal>
@@ -385,8 +365,8 @@ export default async function HomePage() {
                   title="River Ethiope"
                   subtitle="Ethiope East Abraka"
                   assets={riverEthiopeAssets}
-                  aspectClass="aspect-[4/5]"
-                  maxWidthClass="max-w-2xl"
+                  aspectClass="aspect-[4/3] sm:aspect-[5/4]"
+                  maxWidthClass="max-w-none"
                 />
               </EditorialReveal>
             </div>

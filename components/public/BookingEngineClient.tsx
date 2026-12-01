@@ -384,12 +384,6 @@ export function BookingEngineClient({
                       Math.max(0, selectedRoomAssets.length - 1)
                     )}
                     onSelectIndex={setGalleryIndex}
-                    portraitMode={selectedItem.category.slug === 'twin-room'}
-                    portraitCoverMode={
-                      selectedItem.category.slug === 'deluxe-room' ||
-                      selectedItem.category.slug === 'luxury-room'
-                    }
-                    wideFrame={selectedItem.category.slug === 'luxury-room'}
                   />
                 </div>
                 <div className="md:col-span-6 space-y-4">

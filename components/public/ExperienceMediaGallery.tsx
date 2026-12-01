@@ -51,7 +51,7 @@ export function ExperienceMediaGallery({
   assets,
   emptyFallback,
   aspectClass = 'aspect-[4/5]',
-  maxWidthClass = 'max-w-2xl',
+  maxWidthClass = 'max-w-none',
   tone = 'light',
   fitMode = 'cover',
   enableLightbox = false,

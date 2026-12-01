@@ -56,8 +56,8 @@ export default async function FacilitiesPage() {
                   title={pool?.name || 'The Swimming Pool'}
                   subtitle="Facility 01 · Swimming Pool"
                   assets={poolAssets}
-                  aspectClass="aspect-[4/5]"
-                  maxWidthClass="max-w-2xl lg:mx-0"
+                  aspectClass="aspect-[4/3] sm:aspect-[5/4]"
+                  maxWidthClass="max-w-none"
                 />
               </EditorialReveal>
               <EditorialReveal delay={0.1} className="lg:col-span-6 space-y-6">

@@ -401,13 +401,6 @@ export function RoomShowcaseAndBooking({
                           assets={roomAssets}
                           currentIndex={currentSlideIdx}
                           onSelectIndex={(nextIdx) => handleSelectSlide(cat.slug, nextIdx)}
-                          portraitMode={cat.slug === 'twin-room'}
-                          portraitCoverMode={
-                            cat.slug === 'standard-room' ||
-                            cat.slug === 'deluxe-room' ||
-                            cat.slug === 'luxury-room'
-                          }
-                          wideFrame={cat.slug === 'luxury-room'}
                         />
                       </div>
 

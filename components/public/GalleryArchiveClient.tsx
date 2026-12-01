@@ -104,8 +104,8 @@ export function GalleryArchiveClient({ assets }: { assets: MediaAsset[] }) {
                           title="River Ethiope"
                           subtitle="Abraka Corridor"
                           assets={riverItems}
-                          aspectClass="aspect-[4/5]"
-                          maxWidthClass="max-w-2xl"
+                          aspectClass="aspect-[4/3] sm:aspect-[5/4]"
+                          maxWidthClass="max-w-none"
                         />
                       </div>
                     </div>
@@ -131,9 +131,9 @@ export function GalleryArchiveClient({ assets }: { assets: MediaAsset[] }) {
                           title="McCarthy Beach"
                           subtitle="Abraka · Delta State"
                           assets={beachItems}
-                          aspectClass="aspect-[16/10]"
-                          maxWidthClass="max-w-2xl"
-                          fitMode="contain"
+                          aspectClass="aspect-[4/3] sm:aspect-[16/10]"
+                          maxWidthClass="max-w-none"
+                          fitMode="cover"
                           enableLightbox
                         />
                       </div>
@@ -160,9 +160,9 @@ export function GalleryArchiveClient({ assets }: { assets: MediaAsset[] }) {
                           title="Abraka Turf and Country Club"
                           subtitle="Oria, Abraka · Delta State"
                           assets={turfItems}
-                          aspectClass="aspect-[16/10]"
-                          maxWidthClass="max-w-2xl"
-                          fitMode="contain"
+                          aspectClass="aspect-[4/3] sm:aspect-[16/10]"
+                          maxWidthClass="max-w-none"
+                          fitMode="cover"
                           enableLightbox
                         />
                       </div>
