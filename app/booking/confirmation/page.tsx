@@ -43,11 +43,11 @@ function formatHumanPaymentStatus(status: string): string {
   return status.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
-function formatPaymentMethodLabel(method?: string): string {
+function formatPaymentMethodLabel(method?: string, bankName?: string): string {
   if (method === 'online_paystack') return 'Online Card Payment (Paystack)';
   if (method === 'pos') return 'POS / Front Desk Settlement';
   if (method === 'cash') return 'Front Desk Cash Settlement';
-  return 'Bank Transfer (GT Bank)';
+  return bankName?.trim() ? `Bank Transfer (${bankName.trim()})` : 'Bank Transfer';
 }
 
 export default async function BookingConfirmationPage({
@@ -204,7 +204,10 @@ export default async function BookingConfirmationPage({
               adults={reservation.adults}
               childrenCount={reservation.children}
               amountPaidNgn={latestPayment?.amount_ngn || reservation.total_amount_ngn}
-              paymentMethodLabel={formatPaymentMethodLabel(latestPayment?.method)}
+              paymentMethodLabel={formatPaymentMethodLabel(
+                latestPayment?.method,
+                settings.hotel_profile.bankName
+              )}
               paymentDateIso={
                 latestPayment?.verified_at ||
                 latestPayment?.created_at ||
@@ -271,7 +274,7 @@ export default async function BookingConfirmationPage({
                 Payment Method
               </p>
               <p className="mt-1 text-[#171614]">
-                {formatPaymentMethodLabel(latestPayment?.method)}
+                {formatPaymentMethodLabel(latestPayment?.method, settings.hotel_profile.bankName)}
               </p>
               <p className="text-xs text-[#5C574F] mt-1">
                 Receipt is issued automatically once payment is paid and verified.
@@ -296,8 +299,16 @@ export default async function BookingConfirmationPage({
 
         {isBankPending ? (
           <div className="no-print bg-amber-50/70 border border-amber-200 p-4 text-xs leading-relaxed text-amber-950">
-            <strong>Payment Pending Confirmation:</strong> Your bank transfer reservation is currently awaiting deposit verification into{' '}
-            <strong>{settings.hotel_profile.bankName}</strong> ({settings.hotel_profile.bankAccountNumber} · {settings.hotel_profile.bankAccountName}). Our team will confirm the reservation as soon as funds clear.
+            <strong>Payment Pending Confirmation:</strong> Your bank transfer reservation is currently awaiting deposit verification
+            {settings.hotel_profile.bankName && settings.hotel_profile.bankAccountNumber ? (
+              <>
+                {' '}into <strong>{settings.hotel_profile.bankName}</strong> ({settings.hotel_profile.bankAccountNumber}
+                {settings.hotel_profile.bankAccountName ? ` · ${settings.hotel_profile.bankAccountName}` : ''})
+              </>
+            ) : (
+              ' with our accounts team (contact reception for verified bank transfer details)'
+            )}
+            . Our team will confirm the reservation as soon as funds clear.
           </div>
         ) : null}
 

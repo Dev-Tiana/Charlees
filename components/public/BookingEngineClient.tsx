@@ -21,6 +21,7 @@ interface AvailabilityItem {
   category: RoomCategory;
   totalActiveRooms: number;
   availableRoomsCount: number;
+  inventoryConfigured?: boolean;
   isAvailable: boolean;
   nights: number;
   estimatedTotalNgn: number;
@@ -39,6 +40,7 @@ interface BookingEngineClientProps {
   initialAdults: number;
   initialRoomSlug: string;
   initialAvailability: AvailabilityItem[];
+  initialAvailError?: string;
   media: MediaAsset[];
   settings: HotelSettings;
   onlinePaystackEnabled: boolean;
@@ -50,6 +52,7 @@ export function BookingEngineClient({
   initialAdults,
   initialRoomSlug,
   initialAvailability,
+  initialAvailError = '',
   media,
   settings,
   onlinePaystackEnabled,
@@ -65,7 +68,7 @@ export function BookingEngineClient({
 
   const [availability, setAvailability] = useState<AvailabilityItem[]>(initialAvailability);
   const [loadingAvail, setLoadingAvail] = useState(false);
-  const [availError, setAvailError] = useState('');
+  const [availError, setAvailError] = useState(initialAvailError);
 
   const [selectedSlug, setSelectedSlug] = useState(() => {
     const requested = initialAvailability.find((i) => i.category.slug === initialRoomSlug);
@@ -140,6 +143,8 @@ export function BookingEngineClient({
   }, [checkInDate, checkOutDate]);
 
   const selectedItem = availability.find((a) => a.category.slug === selectedSlug) ?? null;
+  const noInventoryConfigured =
+    availability.length > 0 && availability.every((item) => item.totalActiveRooms === 0);
 
   const selectedRoomAssets = selectedItem
     ? media
@@ -158,7 +163,11 @@ export function BookingEngineClient({
   const handleBookingSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedItem || !selectedItem.isAvailable) {
-      setSubmitError('Please select an available room category for your chosen dates.');
+      setSubmitError(
+        selectedItem && selectedItem.totalActiveRooms === 0
+          ? 'Room inventory is currently being updated by hotel management. Please contact front desk reception to confirm your stay.'
+          : 'Please select an available room category for your chosen dates.'
+      );
       return;
     }
 
@@ -372,6 +381,16 @@ export function BookingEngineClient({
             </h2>
           </div>
 
+          {noInventoryConfigured && !availError ? (
+            <div
+              role="status"
+              className="border border-[#D6B46A] bg-[#FAF6EE] p-4 text-xs sm:text-sm text-[#3F3A32] leading-relaxed"
+            >
+              <strong className="text-[#171614]">Room inventory notice:</strong>{' '}
+              Room inventory is currently being updated by hotel management. You may explore room galleries, rates, Paystack, and bank transfer options below, and online reservations will open immediately once room numbers are published. Please contact reception for immediate booking assistance.
+            </div>
+          ) : null}
+
           {selectedItem ? (
             <div className="border border-[#0D0D0E] bg-[#FAF9F6] p-5 sm:p-6 space-y-6">
               <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-start">
@@ -389,7 +408,7 @@ export function BookingEngineClient({
                 <div className="md:col-span-6 space-y-4">
                   <div>
                     <p className="text-[11px] uppercase tracking-[0.2em] text-[#8C6822] font-semibold">
-                      Automatically Selected Room
+                      Selected Room Category
                     </p>
                     <h3 className="font-display text-3xl text-[#171614] mt-1">
                       {selectedItem.category.name}
@@ -397,7 +416,9 @@ export function BookingEngineClient({
                     <p className="mt-1 font-mono-tabular text-sm text-[#171614]">
                       {selectedItem.isAvailable
                         ? `${selectedItem.availableRoomsCount} open for these dates`
-                        : 'Sold out for selected dates'}
+                        : selectedItem.totalActiveRooms === 0
+                          ? 'Inventory being updated by management'
+                          : 'Reserved for selected dates'}
                     </p>
                   </div>
 
@@ -467,17 +488,18 @@ export function BookingEngineClient({
               <div className="space-y-3">
                 {availability.map((item) => {
                   const isSelected = item.category.slug === selectedSlug;
+                  const unconfigured = item.totalActiveRooms === 0;
                   return (
                     <button
                       key={item.category.id}
                       type="button"
-                      disabled={!item.isAvailable}
+                      disabled={!item.isAvailable && !unconfigured}
                       onClick={() => {
                         setSelectedSlug(item.category.slug);
                         setGalleryIndex(0);
                       }}
                       className={`w-full text-left border p-4 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
-                        !item.isAvailable
+                        !item.isAvailable && !unconfigured
                           ? 'opacity-55 bg-[#F5F2EB] border-[#E6E1D8] cursor-not-allowed'
                           : isSelected
                             ? 'border-[#0D0D0E] bg-[#FAF9F6]'
@@ -499,13 +521,21 @@ export function BookingEngineClient({
                         <p className="text-xs text-[#6B6459]">
                           {item.isAvailable
                             ? `${item.availableRoomsCount} physical rooms available for selected dates`
-                            : 'Sold out or blocked for these dates'}
+                            : unconfigured
+                              ? 'Room inventory is being updated by hotel management'
+                              : 'Reserved for these dates'}
                         </p>
                       </div>
 
                       <div className="sm:text-right shrink-0">
                         <span className="text-xs font-mono-tabular uppercase tracking-[0.14em] text-[#8C6822]">
-                          {isSelected ? 'Selected Room' : item.isAvailable ? 'Select Room' : 'Unavailable'}
+                          {isSelected
+                            ? 'Selected Room'
+                            : item.isAvailable
+                              ? 'Select Room'
+                              : unconfigured
+                                ? 'Preview Room'
+                                : 'Unavailable'}
                         </span>
                       </div>
                     </button>
@@ -641,7 +671,9 @@ export function BookingEngineClient({
                   <Building2 className="w-4 h-4 text-[#8C6822]" aria-hidden="true" />
                 </div>
                 <p className="mt-1.5 text-xs leading-relaxed text-[#5C574F]">
-                  Transfer to {settings.hotel_profile.bankName} ({settings.hotel_profile.bankAccountNumber}). Booking stays Payment Pending Confirmation until verified.
+                  {settings.hotel_profile.bankName && settings.hotel_profile.bankAccountNumber
+                    ? `Transfer to ${settings.hotel_profile.bankName} (${settings.hotel_profile.bankAccountNumber}). Booking stays Payment Pending Confirmation until verified.`
+                    : 'Submit a transfer reservation and confirm approved bank account instructions with reception. Booking stays Payment Pending Confirmation until verified.'}
                 </p>
               </button>
             </div>
@@ -653,22 +685,30 @@ export function BookingEngineClient({
                     <p className="uppercase tracking-[0.16em] text-[#8C6822]">
                       Official Hotel Bank Account
                     </p>
-                    <p className="mt-1.5 text-sm font-medium text-[#171614]">
-                      {settings.hotel_profile.bankName}
-                    </p>
-                    <p className="font-mono-tabular text-base font-semibold text-[#171614] mt-0.5">
-                      {settings.hotel_profile.bankAccountNumber}
-                    </p>
-                    <p className="text-[#4A453E] mt-0.5">
-                      {settings.hotel_profile.bankAccountName}
-                    </p>
+                    {settings.hotel_profile.bankName && settings.hotel_profile.bankAccountNumber ? (
+                      <>
+                        <p className="mt-1.5 text-sm font-medium text-[#171614]">
+                          {settings.hotel_profile.bankName}
+                        </p>
+                        <p className="font-mono-tabular text-base font-semibold text-[#171614] mt-0.5">
+                          {settings.hotel_profile.bankAccountNumber}
+                        </p>
+                        <p className="text-[#4A453E] mt-0.5">
+                          {settings.hotel_profile.bankAccountName}
+                        </p>
+                      </>
+                    ) : (
+                      <p className="mt-1.5 text-xs text-[#5C574F] leading-relaxed">
+                        Bank transfer details are currently being updated by management. Please contact reception{settings.hotel_profile.phone ? ` (${settings.hotel_profile.phone})` : ''} or select Paystack card payment.
+                      </p>
+                    )}
                   </div>
                   <div>
                     <p className="uppercase tracking-[0.16em] text-[#8C6822]">
                       Exact Amount Due
                     </p>
                     <p className="mt-1.5 font-mono-tabular text-xl font-semibold text-[#171614]">
-                      {selectedItem ? formatNaira(selectedItem.estimatedTotalNgn) : '—'}
+                      {selectedItem ? formatNaira(selectedItem.estimatedTotalNgn) : 'Select stay dates'}
                     </p>
                     <p className="mt-1 text-[#5C574F] leading-relaxed">
                       Status upon creation: <strong>Payment Pending Confirmation</strong> until verified by staff.
@@ -747,9 +787,13 @@ export function BookingEngineClient({
                 ? paymentMethod === 'online_paystack'
                   ? 'Connecting to Paystack Checkout...'
                   : 'Recording Pending Reservation...'
-                : paymentMethod === 'online_paystack'
-                  ? 'Proceed to Paystack Payment'
-                  : 'Create Booking (Payment Pending Confirmation)'}
+                : selectedItem && selectedItem.totalActiveRooms === 0
+                  ? 'Room Inventory Being Updated by Management'
+                  : selectedItem && !selectedItem.isAvailable
+                    ? 'Selected Dates Unavailable'
+                    : paymentMethod === 'online_paystack'
+                      ? 'Proceed to Paystack Payment'
+                      : 'Create Booking (Payment Pending Confirmation)'}
             </span>
             <ArrowRight className="w-4 h-4" aria-hidden="true" />
           </button>

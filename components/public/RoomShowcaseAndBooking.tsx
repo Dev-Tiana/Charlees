@@ -25,6 +25,7 @@ interface AvailabilityEntry {
   category: RoomCategory;
   totalActiveRooms: number;
   availableRoomsCount: number;
+  inventoryConfigured?: boolean;
   isAvailable: boolean;
   nights: number;
   estimatedTotalNgn: number;
@@ -71,9 +72,9 @@ export function RoomShowcaseAndBooking({
   initialTomorrow,
   initialAvailability,
   bankDetails = {
-    bankName: 'GT Bank',
-    bankAccountName: 'Charlees Hotel & Suites',
-    bankAccountNumber: '0222817122',
+    bankName: '',
+    bankAccountName: '',
+    bankAccountNumber: '',
   },
   onlinePaystackEnabled,
   advanceDaysRequired = 1,
@@ -209,7 +210,9 @@ export function RoomShowcaseAndBooking({
     const avail = availabilityMap[lockedCategory.slug];
     if (avail && !avail.isAvailable) {
       setSubmitError(
-        `All physical rooms in ${lockedCategory.name} are reserved for ${checkInDate} to ${checkOutDate}. Please choose different dates.`
+        avail.totalActiveRooms === 0
+          ? `Room inventory for ${lockedCategory.name} is currently being updated by hotel management. Please contact front desk reception to confirm your stay.`
+          : `All physical rooms in ${lockedCategory.name} are reserved for ${checkInDate} to ${checkOutDate}. Please choose different dates.`
       );
       return;
     }
@@ -338,7 +341,9 @@ export function RoomShowcaseAndBooking({
                     <span className="text-[11px] text-[#5C574F]">
                       {liveAvail.isAvailable
                         ? `${liveAvail.availableRoomsCount} of ${liveAvail.totalActiveRooms} rooms open`
-                        : 'Reserved for selected dates'}
+                        : liveAvail.totalActiveRooms === 0
+                          ? 'Inventory updating by management'
+                          : 'Reserved for selected dates'}
                     </span>
                   ) : null}
                 </div>
@@ -652,7 +657,9 @@ export function RoomShowcaseAndBooking({
                                     ? availError
                                     : liveAvail?.isAvailable
                                       ? `${cat.name}: ${liveAvail.availableRoomsCount} of ${liveAvail.totalActiveRooms} rooms open for ${liveAvail.nights} ${liveAvail.nights === 1 ? 'night' : 'nights'}`
-                                      : `${cat.name} is currently unavailable for these dates. Try different dates.`}
+                                      : liveAvail && liveAvail.totalActiveRooms === 0
+                                        ? `${cat.name} room inventory is being updated by hotel management. Contact reception for booking assistance.`
+                                        : `${cat.name} is currently reserved for these dates. Try different dates.`}
                               </span>
                             </div>
                             <span className="font-mono-tabular text-[#5C574F]">
@@ -772,7 +779,9 @@ export function RoomShowcaseAndBooking({
                                   <Building2 className="w-4 h-4 text-[#8C6822]" aria-hidden="true" />
                                 </div>
                                 <p className="mt-1 text-xs text-[#5C574F]">
-                                  {bankDetails.bankName} · {bankDetails.bankAccountNumber} ({bankDetails.bankAccountName})
+                                  {bankDetails.bankName && bankDetails.bankAccountNumber
+                                    ? `${bankDetails.bankName} · ${bankDetails.bankAccountNumber}${bankDetails.bankAccountName ? ` (${bankDetails.bankAccountName})` : ''}`
+                                    : 'Bank transfer details configured by management'}
                                 </p>
                               </button>
                             </div>
@@ -783,11 +792,19 @@ export function RoomShowcaseAndBooking({
                                   <p className="uppercase tracking-[0.16em] text-[#8C6822]">
                                     Transfer Account Details
                                   </p>
-                                  <p className="mt-1 font-medium text-[#171614]">{bankDetails.bankName}</p>
-                                  <p className="font-mono-tabular text-sm font-semibold text-[#171614]">
-                                    {bankDetails.bankAccountNumber}
-                                  </p>
-                                  <p className="text-[#4A453E]">{bankDetails.bankAccountName}</p>
+                                  {bankDetails.bankName && bankDetails.bankAccountNumber ? (
+                                    <>
+                                      <p className="mt-1 font-medium text-[#171614]">{bankDetails.bankName}</p>
+                                      <p className="font-mono-tabular text-sm font-semibold text-[#171614]">
+                                        {bankDetails.bankAccountNumber}
+                                      </p>
+                                      <p className="text-[#4A453E]">{bankDetails.bankAccountName}</p>
+                                    </>
+                                  ) : (
+                                    <p className="mt-1 text-[#5C574F] leading-relaxed">
+                                      Bank transfer details are pending management configuration. Please contact reception for verified account details.
+                                    </p>
+                                  )}
                                 </div>
                                 <div>
                                   <p className="uppercase tracking-[0.16em] text-[#8C6822]">
@@ -843,9 +860,13 @@ export function RoomShowcaseAndBooking({
                                 ? paymentMethod === 'online_paystack'
                                   ? 'Redirecting to Paystack...'
                                   : `Recording ${cat.name} Booking...`
-                                : paymentMethod === 'online_paystack'
-                                  ? `Proceed to Paystack for ${cat.name}`
-                                  : `Reserve ${cat.name} (Payment Pending Confirmation)`}
+                                : liveAvail && liveAvail.totalActiveRooms === 0
+                                  ? 'Room Inventory Being Updated by Management'
+                                  : liveAvail && !liveAvail.isAvailable
+                                    ? 'Selected Dates Reserved'
+                                    : paymentMethod === 'online_paystack'
+                                      ? `Proceed to Paystack for ${cat.name}`
+                                      : `Reserve ${cat.name} (Payment Pending Confirmation)`}
                             </span>
                             <ArrowRight className="w-4 h-4" aria-hidden="true" />
                           </button>

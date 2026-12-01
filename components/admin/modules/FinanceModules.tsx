@@ -94,7 +94,7 @@ export function PaymentsTransactionsModule({
         >
           <option value="all">All Payment Channels</option>
           <option value="online_paystack">Paystack Online</option>
-          <option value="bank_transfer">GT Bank Transfer</option>
+          <option value="bank_transfer">Bank Transfer</option>
           <option value="pos">Front Desk POS</option>
         </select>
       </div>
@@ -130,7 +130,7 @@ export function PaymentsTransactionsModule({
                       {pay.method === 'online_paystack'
                         ? 'Paystack Online'
                         : pay.method === 'bank_transfer'
-                        ? 'GT Bank Transfer'
+                        ? 'Bank Transfer'
                         : 'Front Desk POS'}
                     </td>
                     <td className="py-3 px-4 font-mono text-[#5C574F]">
@@ -202,7 +202,9 @@ export function BankTransferConfirmationsModule({
         body: JSON.stringify({
           paymentId,
           method: 'bank_transfer',
-          notes: noteInputs[paymentId]?.trim() || 'GT Bank transfer verified in hotel account statement.',
+          notes:
+            noteInputs[paymentId]?.trim() ||
+            `${data.settings.hotel_profile.bankName?.trim() || 'Bank'} transfer verified in hotel account statement.`,
         }),
       });
       if (res.ok) {
@@ -219,10 +221,13 @@ export function BankTransferConfirmationsModule({
       <div className="bg-[#FAF6EE] border border-[#E2D5BE] p-4 flex flex-wrap items-center justify-between gap-4 text-xs">
         <div>
           <p className="font-semibold text-[#171614]">
-            Designated Account: {data.settings.hotel_profile.bankName} · {data.settings.hotel_profile.bankAccountNumber}
+            Designated Account:{' '}
+            {data.settings.hotel_profile.bankName && data.settings.hotel_profile.bankAccountNumber
+              ? `${data.settings.hotel_profile.bankName} · ${data.settings.hotel_profile.bankAccountNumber}`
+              : 'Not configured yet (configure under Hotel Settings)'}
           </p>
           <p className="text-[#5C574F] mt-0.5">
-            Account Name: {data.settings.hotel_profile.bankAccountName}. Confirm transfers only after reconciling credit alert or bank statement.
+            Account Name: {data.settings.hotel_profile.bankAccountName || 'Not set'}. Confirm transfers only after reconciling credit alert or bank statement.
           </p>
         </div>
         <div className="font-mono tabular-nums text-[#171614]">

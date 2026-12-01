@@ -21,6 +21,7 @@ interface AvailabilityEntry {
   category: RoomCategory;
   totalActiveRooms: number;
   availableRoomsCount: number;
+  inventoryConfigured?: boolean;
   isAvailable: boolean;
   nights: number;
   estimatedTotalNgn: number;
@@ -32,6 +33,7 @@ interface RoomDetailClientProps {
   initialToday: string;
   initialTomorrow: string;
   initialAvailability?: AvailabilityEntry | null;
+  initialAvailError?: string;
   bankDetails?: Pick<
     HotelSettings['hotel_profile'],
     'bankName' | 'bankAccountName' | 'bankAccountNumber'
@@ -49,10 +51,11 @@ export function RoomDetailClient({
   initialToday,
   initialTomorrow,
   initialAvailability = null,
+  initialAvailError = '',
   bankDetails = {
-    bankName: 'GT Bank',
-    bankAccountName: 'Charlees Hotel & Suites',
-    bankAccountNumber: '0222817122',
+    bankName: '',
+    bankAccountName: '',
+    bankAccountNumber: '',
   },
   onlinePaystackEnabled,
   advanceDaysRequired = 1,
@@ -81,7 +84,7 @@ export function RoomDetailClient({
 
   const [availability, setAvailability] = useState<AvailabilityEntry | null>(initialAvailability);
   const [checkingAvail, setCheckingAvail] = useState(false);
-  const [availError, setAvailError] = useState('');
+  const [availError, setAvailError] = useState(initialAvailError);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const [createdPendingUrl, setCreatedPendingUrl] = useState<string | null>(null);
@@ -183,7 +186,9 @@ export function RoomDetailClient({
     }
     if (availability && !availability.isAvailable) {
       setSubmitError(
-        `All physical rooms in ${category.name} are reserved for ${checkInDate} to ${checkOutDate}. Please choose different dates.`
+        availability.totalActiveRooms === 0
+          ? `Room inventory for ${category.name} is currently being updated by hotel management. Please contact front desk reception to confirm your stay.`
+          : `All physical rooms in ${category.name} are reserved for ${checkInDate} to ${checkOutDate}. Please choose different dates.`
       );
       return;
     }
@@ -366,8 +371,12 @@ export function RoomDetailClient({
               <p className="text-xs text-center text-[#5C574F]">
                 {availability.isAvailable
                   ? `${availability.availableRoomsCount} of ${availability.totalActiveRooms} rooms currently open for ${checkInDate} to ${checkOutDate}`
-                  : `Currently reserved for ${checkInDate} to ${checkOutDate}. Select other dates below.`}
+                  : availability.totalActiveRooms === 0
+                    ? 'Room inventory is being updated by hotel management. Contact reception for booking assistance.'
+                    : `Currently reserved for ${checkInDate} to ${checkOutDate}. Select other dates below.`}
               </p>
+            ) : availError ? (
+              <p className="text-xs text-center text-red-700">{availError}</p>
             ) : null}
           </div>
         </div>
@@ -517,9 +526,11 @@ export function RoomDetailClient({
                         ? availError
                         : availability?.isAvailable
                           ? `${category.name}: ${availability.availableRoomsCount} of ${availability.totalActiveRooms} rooms available for ${nights} ${nights === 1 ? 'night' : 'nights'}`
-                          : availability
-                            ? `${category.name} is currently unavailable for these dates. Please choose different dates.`
-                            : `Select dates above to confirm live ${category.name} availability.`}
+                          : availability && availability.totalActiveRooms === 0
+                            ? `${category.name} room inventory is currently being updated by hotel management. Please contact front desk reception to confirm availability.`
+                            : availability
+                              ? `${category.name} is currently reserved for these dates. Please choose different dates.`
+                              : `Select dates above to confirm live ${category.name} availability.`}
                   </span>
                 </div>
                 <span className="font-mono-tabular text-[#5C574F]">
@@ -686,7 +697,9 @@ export function RoomDetailClient({
                     <Building2 className="w-4 h-4 text-[#8C6822]" aria-hidden="true" />
                   </div>
                   <p className="mt-1 text-xs text-[#5C574F]">
-                    {bankDetails.bankName} · {bankDetails.bankAccountNumber} ({bankDetails.bankAccountName})
+                    {bankDetails.bankName && bankDetails.bankAccountNumber
+                      ? `${bankDetails.bankName} · ${bankDetails.bankAccountNumber}${bankDetails.bankAccountName ? ` (${bankDetails.bankAccountName})` : ''}`
+                      : 'Bank transfer details configured by management'}
                   </p>
                 </button>
               </div>
@@ -697,11 +710,19 @@ export function RoomDetailClient({
                     <p className="uppercase tracking-[0.16em] text-[#8C6822]">
                       Transfer Account Details
                     </p>
-                    <p className="mt-1 font-medium text-[#171614]">{bankDetails.bankName}</p>
-                    <p className="font-mono-tabular text-sm font-semibold text-[#171614]">
-                      {bankDetails.bankAccountNumber}
-                    </p>
-                    <p className="text-[#4A453E]">{bankDetails.bankAccountName}</p>
+                    {bankDetails.bankName && bankDetails.bankAccountNumber ? (
+                      <>
+                        <p className="mt-1 font-medium text-[#171614]">{bankDetails.bankName}</p>
+                        <p className="font-mono-tabular text-sm font-semibold text-[#171614]">
+                          {bankDetails.bankAccountNumber}
+                        </p>
+                        <p className="text-[#4A453E]">{bankDetails.bankAccountName}</p>
+                      </>
+                    ) : (
+                      <p className="mt-1 text-[#5C574F] leading-relaxed">
+                        Bank transfer details are pending management configuration. Please contact reception for verified account details.
+                      </p>
+                    )}
                   </div>
                   <div>
                     <p className="uppercase tracking-[0.16em] text-[#8C6822]">
@@ -752,9 +773,13 @@ export function RoomDetailClient({
                     ? paymentMethod === 'online_paystack'
                       ? 'Redirecting to Paystack...'
                       : `Confirming ${category.name} Reservation...`
-                    : paymentMethod === 'online_paystack'
-                      ? `Proceed to Payment (${formatNaira(totalAmountNgn)})`
-                      : `Confirm ${category.name} Booking (${formatNaira(totalAmountNgn)})`}
+                    : availability && availability.totalActiveRooms === 0
+                      ? 'Room Inventory Being Updated by Management'
+                      : availability && !availability.isAvailable
+                        ? 'Selected Dates Reserved'
+                        : paymentMethod === 'online_paystack'
+                          ? `Proceed to Payment (${formatNaira(totalAmountNgn)})`
+                          : `Confirm ${category.name} Booking (${formatNaira(totalAmountNgn)})`}
                 </span>
                 <ArrowRight className="w-4 h-4" aria-hidden="true" />
               </button>

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { getHotelSettings } from '@/lib/db/store';
 import {
   initializePaystackCheckout,
   isPaystackServerConfigured,
@@ -22,10 +23,16 @@ export async function POST(req: NextRequest) {
     }
 
     if (!isPaystackServerConfigured()) {
+      const settings = await getHotelSettings();
+      const bankName = settings.hotel_profile.bankName?.trim();
+      const bankNumber = settings.hotel_profile.bankAccountNumber?.trim();
+      const transferGuidance =
+        bankName && bankNumber
+          ? `Please complete payment via Bank Transfer to ${bankName} (${bankNumber}).`
+          : 'Please contact reception for verified bank transfer details.';
       return NextResponse.json(
         {
-          error:
-            'Paystack online payment is not active because PAYSTACK_SECRET_KEY is not configured on the server. Please complete payment via Bank Transfer to GT Bank (0222817122).',
+          error: `Paystack online payment is not active because PAYSTACK_SECRET_KEY is not configured on the server. ${transferGuidance}`,
         },
         { status: 422 }
       );

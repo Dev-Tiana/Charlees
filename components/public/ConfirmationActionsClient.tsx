@@ -141,11 +141,19 @@ export function ConfirmationActionsClient({
 
         <div className="bg-[#FAF9F6] border border-[#E6E1D8] p-4 text-xs grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
-            <p className="text-[#6B6459]">Bank: <strong className="text-[#171614]">{bankDetails.bankName}</strong></p>
-            <p className="text-[#6B6459]">Account Name: <strong className="text-[#171614]">{bankDetails.bankAccountName}</strong></p>
-            <p className="font-mono-tabular text-sm font-semibold text-[#171614] mt-0.5">
-              Account Number: {bankDetails.bankAccountNumber}
-            </p>
+            {bankDetails.bankName && bankDetails.bankAccountNumber ? (
+              <>
+                <p className="text-[#6B6459]">Bank: <strong className="text-[#171614]">{bankDetails.bankName}</strong></p>
+                <p className="text-[#6B6459]">Account Name: <strong className="text-[#171614]">{bankDetails.bankAccountName}</strong></p>
+                <p className="font-mono-tabular text-sm font-semibold text-[#171614] mt-0.5">
+                  Account Number: {bankDetails.bankAccountNumber}
+                </p>
+              </>
+            ) : (
+              <p className="text-[#5C574F] leading-relaxed">
+                Bank transfer account details are pending management configuration. Please contact reception for verified deposit details before transferring.
+              </p>
+            )}
           </div>
           <div>
             <p className="text-[#6B6459]">Exact Amount Due:</p>
@@ -160,7 +168,8 @@ export function ConfirmationActionsClient({
           <div className="flex items-start gap-2.5 bg-emerald-50 border border-emerald-200 p-4 text-sm text-emerald-900">
             <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0" aria-hidden="true" />
             <p>
-              Transfer proof recorded. Your reservation stays in Payment Pending Confirmation until our team verifies the deposit into {bankDetails.bankName}.
+              Transfer proof recorded. Your reservation stays in Payment Pending Confirmation until our team verifies the deposit
+              {bankDetails.bankName ? ` into ${bankDetails.bankName}` : ''}.
             </p>
           </div>
         ) : (

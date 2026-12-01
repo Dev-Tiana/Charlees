@@ -214,7 +214,7 @@ export function ReportsModule({ data }: { data: AdminSnapshotData }) {
           </p>
         </div>
         <div className="bg-white border border-[#E5DFD5] p-5">
-          <p className="text-xs text-[#6B6459]">GT Bank Verified Revenue</p>
+          <p className="text-xs text-[#6B6459]">Bank Transfer Verified Revenue</p>
           <p className="mt-1 text-xl font-mono tabular-nums font-semibold text-[#171614]">
             {formatNaira(transferTotal)}
           </p>
@@ -389,6 +389,7 @@ export function SettingsModule({
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavedMsg('');
+    setSyncError('');
     const res = await fetch('/api/admin/settings', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -398,9 +399,12 @@ export function SettingsModule({
         analytics,
       }),
     });
+    const payload = await res.json().catch(() => null);
     if (res.ok) {
       setSavedMsg('Settings saved and audited.');
       await onRefresh();
+    } else {
+      setSyncError(payload?.error || 'Unable to save hotel settings.');
     }
   };
 

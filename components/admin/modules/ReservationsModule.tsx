@@ -243,7 +243,7 @@ export function ReservationsModule({
               className="h-9 px-3 text-xs border border-[#D8D1C5] bg-[#FAF9F6]"
             >
               <option value="pos">POS Terminal at Desk</option>
-              <option value="bank_transfer">GT Bank Transfer</option>
+              <option value="bank_transfer">Bank Transfer</option>
               <option value="online_paystack">Paystack Online Checkout</option>
             </select>
             {paymentMethod === 'pos' ? (

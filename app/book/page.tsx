@@ -46,10 +46,21 @@ export default async function BookPage({
   const adults = Math.min(6, Math.max(1, Number(sp.adults || 1) || 1));
   const roomSlug = sp.room || 'standard-room';
 
-  const [initialAvailability, media] = await Promise.all([
-    HotelDataService.checkAvailability(checkIn, checkOut),
+  const [availOutcome, media] = await Promise.all([
+    HotelDataService.checkAvailability(checkIn, checkOut)
+      .then((data) => ({ data, error: '' }))
+      .catch((err: unknown) => ({
+        data: [] as Awaited<ReturnType<typeof HotelDataService.checkAvailability>>,
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Live availability service could not be reached. Please try again shortly.',
+      })),
     HotelDataService.getMediaAssets(true),
   ]);
+  const initialAvailability = availOutcome.data;
+  const initialAvailError = availOutcome.error;
+
   const roomMedia = media.filter(
     (m) => m.section_key.startsWith('room_') || Boolean(m.category_slug)
   );
@@ -77,6 +88,7 @@ export default async function BookPage({
           initialAdults={adults}
           initialRoomSlug={roomSlug}
           initialAvailability={initialAvailability}
+          initialAvailError={initialAvailError}
           media={roomMedia}
           settings={settings}
           onlinePaystackEnabled={Boolean(process.env.PAYSTACK_SECRET_KEY)}

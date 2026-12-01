@@ -412,7 +412,9 @@ export function ManageBookingClient({
                     ? 'POS / Front Desk Settlement'
                     : latestPayment.method === 'cash'
                       ? 'Front Desk Cash Settlement'
-                      : 'Bank Transfer (GT Bank)'
+                      : data.bankDetails?.bankName
+                        ? `Bank Transfer (${data.bankDetails.bankName})`
+                        : 'Bank Transfer'
               }
               paymentDateIso={
                 latestPayment.verified_at ||
@@ -458,11 +460,19 @@ export function ManageBookingClient({
               <div className="bg-[#FAF9F6] border border-[#E6E1D8] p-4 text-xs grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <p className="uppercase tracking-[0.14em] text-[#8C6822]">Bank Transfer Account</p>
-                  <p className="mt-1 font-medium text-[#171614]">
-                    {data.bankDetails?.bankName || 'GT Bank'} ·{' '}
-                    <span className="font-mono-tabular">{data.bankDetails?.bankAccountNumber || '0222817122'}</span>
-                  </p>
-                  <p className="text-[#5C574F]">{data.bankDetails?.bankAccountName || 'Charlees Hotel & Suites'}</p>
+                  {data.bankDetails?.bankName && data.bankDetails?.bankAccountNumber ? (
+                    <>
+                      <p className="mt-1 font-medium text-[#171614]">
+                        {data.bankDetails.bankName} ·{' '}
+                        <span className="font-mono-tabular">{data.bankDetails.bankAccountNumber}</span>
+                      </p>
+                      <p className="text-[#5C574F]">{data.bankDetails.bankAccountName}</p>
+                    </>
+                  ) : (
+                    <p className="mt-1 text-[#5C574F]">
+                      Bank account details pending management configuration. Please contact reception.
+                    </p>
+                  )}
                 </div>
                 <form onSubmit={handleTransferProof} className="space-y-2">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">

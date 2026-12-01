@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { buildSessionCookieHeader, signSessionToken } from '@/lib/auth/session';
-import { getStaffUserByEmail } from '@/lib/db/store';
+import {
+  ensureBootstrappedOwnerStaffInStore,
+  getStaffUserByEmail,
+} from '@/lib/db/store';
 import firebaseConfig from '@/firebase-applet-config.json';
 import { isBootstrappedOwnerEmail } from '@/lib/firebase/client';
 
@@ -48,8 +51,15 @@ export async function POST(req: NextRequest) {
     }
 
     const normalizedEmail = fbUser.email.toLowerCase().trim();
-    const staffMatch = await getStaffUserByEmail(normalizedEmail);
+    let staffMatch = await getStaffUserByEmail(normalizedEmail);
     const isBootstrappedOwner = isBootstrappedOwnerEmail(normalizedEmail);
+
+    if (isBootstrappedOwner && !staffMatch) {
+      staffMatch = await ensureBootstrappedOwnerStaffInStore({
+        email: normalizedEmail,
+        fullName: fbUser.displayName || 'Charlees Hotel Owner',
+      });
+    }
 
     if (!isBootstrappedOwner && (!staffMatch || staffMatch.employment_status !== 'active')) {
       return NextResponse.json(
@@ -59,7 +69,7 @@ export async function POST(req: NextRequest) {
     }
 
     const sessionData = {
-      userId: fbUser.localId,
+      userId: staffMatch?.user_id || fbUser.localId,
       staffId: staffMatch?.id || `owner-${fbUser.localId}`,
       email: normalizedEmail,
       fullName: staffMatch?.full_name || fbUser.displayName || 'Charlees Hotel Owner',

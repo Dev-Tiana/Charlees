@@ -50,12 +50,22 @@ export default async function RoomDetailPage({
   const today = getLagosDateString();
   const tomorrow = getLagosTomorrowDateString();
 
-  const [media, allCategories, settings, availabilityList] = await Promise.all([
+  const [media, allCategories, settings, availOutcome] = await Promise.all([
     HotelDataService.getMediaAssets(true),
     HotelDataService.getRoomCategories(),
     HotelDataService.getHotelSettings(),
-    HotelDataService.checkAvailability(today, tomorrow),
+    HotelDataService.checkAvailability(today, tomorrow)
+      .then((data) => ({ data, error: '' }))
+      .catch((err: unknown) => ({
+        data: [] as Awaited<ReturnType<typeof HotelDataService.checkAvailability>>,
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Live availability service could not be reached. Please try again shortly.',
+      })),
   ]);
+  const availabilityList = availOutcome.data;
+  const initialAvailError = availOutcome.error;
 
   const sectionKey = ROOM_SECTION_MAP[category.slug];
   const roomAssets = media
@@ -96,6 +106,7 @@ export default async function RoomDetailPage({
             initialToday={today}
             initialTomorrow={tomorrow}
             initialAvailability={initialRoomAvailability}
+            initialAvailError={initialAvailError}
             bankDetails={settings.hotel_profile}
             onlinePaystackEnabled={onlinePaystackEnabled}
             advanceDaysRequired={settings.cancellation_policy.advanceDaysRequired}

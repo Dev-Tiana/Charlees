@@ -1,8 +1,8 @@
 import { Info } from 'lucide-react';
 
 export function DevModeNotice({
-  title = 'Development Mode · Local Mock Data',
-  description = 'Supabase database and live payment integrations are paused while finishing the website interface. Reservations, transfer proofs, and cancellations run on temporary local mock data and are not permanently saved.',
+  title = 'Preview Mode · Local Runtime Store',
+  description = 'Supabase database credentials are not configured in this preview environment. Reservations, transfer proofs, and room edits run on temporary local runtime storage until Supabase environment variables are active.',
   tone = 'light',
 }: {
   title?: string;

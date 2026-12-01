@@ -329,9 +329,9 @@ function normalizeRuntimeDb(parsed: RuntimeDatabase): { db: RuntimeDatabase; dir
     parsed.settings?.hotel_profile?.bankAccountNumber?.includes('0000000000') ||
     parsed.settings?.hotel_profile?.bankName?.includes('Pending')
   ) {
-    parsed.settings.hotel_profile.bankName = 'GT Bank';
-    parsed.settings.hotel_profile.bankAccountName = 'Charlees Hotel & Suites';
-    parsed.settings.hotel_profile.bankAccountNumber = '0222817122';
+    parsed.settings.hotel_profile.bankName = '';
+    parsed.settings.hotel_profile.bankAccountName = '';
+    parsed.settings.hotel_profile.bankAccountNumber = '';
     dirty = true;
   }
 
@@ -384,6 +384,47 @@ export function getStorageMode(): 'supabase_live' | 'preview_runtime' {
   return isSupabaseConfigured() ? 'supabase_live' : 'preview_runtime';
 }
 
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export function isUuid(value?: string | null): value is string {
+  return Boolean(value && UUID_REGEX.test(value.trim()));
+}
+
+export function toNullableUuid(value?: string | null): string | null {
+  return isUuid(value) ? value.trim() : null;
+}
+
+async function resolveActorUuids(
+  sb: NonNullable<ReturnType<typeof createSupabaseAdminClient>>,
+  actor?: { userId?: string | null; staffId?: string | null; email?: string | null }
+): Promise<{ userId: string | null; staffId: string | null }> {
+  let userId = toNullableUuid(actor?.userId);
+  let staffId = toNullableUuid(actor?.staffId);
+
+  if ((!userId || !staffId) && actor?.email) {
+    const normalized = actor.email.trim().toLowerCase();
+    const { data: userRow } = await sb
+      .from('users')
+      .select('id')
+      .eq('email', normalized)
+      .maybeSingle();
+    if (userRow?.id) {
+      if (!userId) userId = userRow.id as string;
+      if (!staffId) {
+        const { data: staffRow } = await sb
+          .from('staff')
+          .select('id')
+          .eq('user_id', userRow.id)
+          .maybeSingle();
+        if (staffRow?.id) staffId = staffRow.id as string;
+      }
+    }
+  }
+
+  return { userId, staffId };
+}
+
 // ============================================================================
 // PUBLIC & SHARED READ QUERIES
 // ============================================================================
@@ -395,9 +436,13 @@ export const getRoomCategories = cache(async (): Promise<RoomCategory[]> => {
       .select('*')
       .eq('is_active', true)
       .order('sort_order', { ascending: true });
-    if (!error && data && data.length > 0) {
-      return data as RoomCategory[];
+    if (error) {
+      throw new Error(`Supabase room_categories query failed: ${error.message}`);
     }
+    return ((data || []) as RoomCategory[]).map((cat) => ({
+      ...cat,
+      verified_amenities: Array.isArray(cat.verified_amenities) ? cat.verified_amenities : [],
+    }));
   }
   const db = await readRuntimeDb();
   return db.room_categories
@@ -412,7 +457,13 @@ export async function getAllRoomCategoriesAdmin(): Promise<RoomCategory[]> {
       .from('room_categories')
       .select('*')
       .order('sort_order', { ascending: true });
-    if (!error && data) return data as RoomCategory[];
+    if (error) {
+      throw new Error(`Supabase room_categories admin query failed: ${error.message}`);
+    }
+    return ((data || []) as RoomCategory[]).map((cat) => ({
+      ...cat,
+      verified_amenities: Array.isArray(cat.verified_amenities) ? cat.verified_amenities : [],
+    }));
   }
   const db = await readRuntimeDb();
   return db.room_categories.sort((a, b) => a.sort_order - b.sort_order);
@@ -430,7 +481,10 @@ export async function getPhysicalRooms(): Promise<PhysicalRoom[]> {
       .from('physical_rooms')
       .select('*')
       .order('room_number', { ascending: true });
-    if (!error && data) return data as PhysicalRoom[];
+    if (error) {
+      throw new Error(`Supabase physical_rooms query failed: ${error.message}`);
+    }
+    return (data || []) as PhysicalRoom[];
   }
   const db = await readRuntimeDb();
   return [...db.physical_rooms].sort((a, b) => a.room_number.localeCompare(b.room_number));
@@ -440,19 +494,20 @@ export const getHotelSettings = cache(async (): Promise<HotelSettings> => {
   if (isSupabaseConfigured()) {
     const sb = createSupabaseAdminClient()!;
     const { data, error } = await sb.from('hotel_settings').select('key, value');
-    if (!error && data && data.length > 0) {
-      const merged = structuredClone(INITIAL_HOTEL_SETTINGS);
-      for (const row of data) {
-        if (row.key === 'hotel_profile') {
-          merged.hotel_profile = { ...merged.hotel_profile, ...(row.value as object) };
-        } else if (row.key === 'cancellation_policy') {
-          merged.cancellation_policy = { ...merged.cancellation_policy, ...(row.value as object) };
-        } else if (row.key === 'analytics') {
-          merged.analytics = { ...merged.analytics, ...(row.value as object) };
-        }
-      }
-      return merged;
+    if (error) {
+      throw new Error(`Supabase hotel_settings query failed: ${error.message}`);
     }
+    const merged = structuredClone(INITIAL_HOTEL_SETTINGS);
+    for (const row of data || []) {
+      if (row.key === 'hotel_profile') {
+        merged.hotel_profile = { ...merged.hotel_profile, ...(row.value as object) };
+      } else if (row.key === 'cancellation_policy') {
+        merged.cancellation_policy = { ...merged.cancellation_policy, ...(row.value as object) };
+      } else if (row.key === 'analytics') {
+        merged.analytics = { ...merged.analytics, ...(row.value as object) };
+      }
+    }
+    return merged;
   }
   const db = await readRuntimeDb();
   return db.settings;
@@ -464,7 +519,17 @@ export const getMediaAssets = cache(async (onlyPublished = true): Promise<MediaA
     let query = sb.from('media_assets').select('*').order('sort_order', { ascending: true });
     if (onlyPublished) query = query.eq('is_published', true);
     const { data, error } = await query;
-    if (!error && data) return data as MediaAsset[];
+    if (error) {
+      throw new Error(`Supabase media_assets query failed: ${error.message}`);
+    }
+    if (data && data.length > 0) {
+      return data as MediaAsset[];
+    }
+    // Preserve static bundled hotel media (official logo, hero video, room photography)
+    // until custom media records are uploaded to Supabase.
+    return INITIAL_MEDIA_ASSETS
+      .filter((m) => (onlyPublished ? m.is_published : true))
+      .sort((a, b) => a.sort_order - b.sort_order);
   }
   const db = await readRuntimeDb();
   return db.media_assets
@@ -479,6 +544,7 @@ export interface CategoryAvailability {
   category: RoomCategory;
   totalActiveRooms: number;
   availableRoomsCount: number;
+  inventoryConfigured: boolean;
   isAvailable: boolean;
   nights: number;
   estimatedTotalNgn: number;
@@ -510,6 +576,16 @@ export async function checkAvailability(
         .neq('status', 'resolved'),
     ]);
 
+    if (roomsRes.error) {
+      throw new Error(`Supabase availability rooms query failed: ${roomsRes.error.message}`);
+    }
+    if (resRes.error) {
+      throw new Error(`Supabase availability reservations query failed: ${resRes.error.message}`);
+    }
+    if (maintRes.error) {
+      throw new Error(`Supabase availability maintenance query failed: ${maintRes.error.message}`);
+    }
+
     const rooms = (roomsRes.data || []) as PhysicalRoom[];
     const activeReservations = (resRes.data || []) as Pick<
       Reservation,
@@ -540,6 +616,7 @@ export async function checkAvailability(
         category,
         totalActiveRooms: catRooms.length,
         availableRoomsCount: freeRooms.length,
+        inventoryConfigured: catRooms.length > 0,
         isAvailable: freeRooms.length > 0,
         nights,
         estimatedTotalNgn: category.nightly_rate_ngn * nights,
@@ -576,6 +653,7 @@ export async function checkAvailability(
       category,
       totalActiveRooms: catRooms.length,
       availableRoomsCount: freeRooms.length,
+      inventoryConfigured: catRooms.length > 0,
       isAvailable: freeRooms.length > 0,
       nights,
       estimatedTotalNgn: category.nightly_rate_ngn * nights,
@@ -669,12 +747,21 @@ export async function createReservation(input: CreateBookingInput): Promise<{
       sb.from('reservations').select('*').eq('id', created.reservation_id).single(),
       sb.from('payments').select('*').eq('reservation_id', created.reservation_id).single(),
     ]);
+    if (resQ.error || !resQ.data) {
+      throw new Error(resQ.error?.message || 'Reservation record could not be retrieved after creation.');
+    }
+    if (payQ.error || !payQ.data) {
+      throw new Error(payQ.error?.message || 'Payment record could not be retrieved after creation.');
+    }
     const reservation = resQ.data as Reservation;
     const guestQ = await sb
       .from('guests')
       .select('*')
       .eq('id', reservation.primary_guest_id)
       .single();
+    if (guestQ.error || !guestQ.data) {
+      throw new Error(guestQ.error?.message || 'Guest record could not be retrieved after creation.');
+    }
 
     await sb.from('notifications').insert({
       recipient_type: 'staff',
@@ -685,6 +772,23 @@ export async function createReservation(input: CreateBookingInput): Promise<{
       related_reservation_id: reservation.id,
       delivery_status: 'sent',
     });
+
+    if (input.staffActor) {
+      const actorIds = await resolveActorUuids(sb, input.staffActor);
+      await sb.from('audit_logs').insert({
+        actor_user_id: actorIds.userId,
+        actor_email: input.staffActor.email,
+        actor_role: input.staffActor.role,
+        action: 'reservation.created_by_staff',
+        entity_type: 'reservation',
+        entity_id: reservation.id,
+        details: {
+          booking_reference: bookingReference,
+          room_number: created.assigned_room_number,
+          total_amount_ngn: reservation.total_amount_ngn,
+        },
+      });
+    }
 
     return {
       reservation,
@@ -768,6 +872,15 @@ export async function createReservation(input: CreateBookingInput): Promise<{
     };
     db.reservations.push(reservation);
 
+    const bankLabel = [
+      db.settings.hotel_profile.bankName?.trim(),
+      db.settings.hotel_profile.bankAccountNumber?.trim()
+        ? `(${db.settings.hotel_profile.bankAccountNumber.trim()})`
+        : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+
     const payment: PaymentRecord = {
       id: crypto.randomUUID(),
       reservation_id: reservation.id,
@@ -781,7 +894,9 @@ export async function createReservation(input: CreateBookingInput): Promise<{
       verified_at: null,
       notes:
         input.paymentMethod === 'bank_transfer'
-          ? 'Awaiting bank transfer to GT Bank (0222817122) and staff confirmation.'
+          ? bankLabel
+            ? `Awaiting bank transfer to ${bankLabel} and staff confirmation.`
+            : 'Awaiting bank transfer confirmation by hotel staff.'
           : input.paymentMethod === 'pos'
             ? 'POS card payment recorded at reception.'
             : input.paymentMethod === 'cash'
@@ -1132,6 +1247,7 @@ export async function reviewCancellationRequestAdmin(params: {
 
   if (isSupabaseConfigured()) {
     const sb = createSupabaseAdminClient()!;
+    const actorIds = await resolveActorUuids(sb, params.actor);
     const { data: cancelRow } = await sb
       .from('cancellations')
       .select('*')
@@ -1153,15 +1269,16 @@ export async function reviewCancellationRequestAdmin(params: {
     }
 
     if (params.decision === 'approve') {
-      await sb
+      const { error: cancelErr } = await sb
         .from('cancellations')
         .update({
           status: 'approved',
           decision_reason: params.decisionReason || 'Approved by hotel management.',
-          reviewed_by_staff_id: params.actor.staffId,
+          reviewed_by_staff_id: actorIds.staffId,
           reviewed_at: nowIso,
         })
         .eq('id', cancellation.id);
+      if (cancelErr) throw new Error(cancelErr.message);
 
       const { data: updatedRes } = await sb
         .from('reservations')
@@ -1216,7 +1333,7 @@ export async function reviewCancellationRequestAdmin(params: {
       }
 
       await sb.from('audit_logs').insert({
-        actor_user_id: params.actor.userId,
+        actor_user_id: actorIds.userId,
         actor_email: params.actor.email,
         actor_role: params.actor.role,
         action: 'cancellation_request.approved',
@@ -1242,15 +1359,16 @@ export async function reviewCancellationRequestAdmin(params: {
           ? 'confirmed'
           : 'pending_payment';
 
-    await sb
+    const { error: rejErr } = await sb
       .from('cancellations')
       .update({
         status: 'rejected',
         decision_reason: params.decisionReason || 'Declined by hotel management.',
-        reviewed_by_staff_id: params.actor.staffId,
+        reviewed_by_staff_id: actorIds.staffId,
         reviewed_at: nowIso,
       })
       .eq('id', cancellation.id);
+    if (rejErr) throw new Error(rejErr.message);
 
     const { data: updatedRes } = await sb
       .from('reservations')
@@ -1260,7 +1378,7 @@ export async function reviewCancellationRequestAdmin(params: {
       .single();
 
     await sb.from('audit_logs').insert({
-      actor_user_id: params.actor.userId,
+      actor_user_id: actorIds.userId,
       actor_email: params.actor.email,
       actor_role: params.actor.role,
       action: 'cancellation_request.rejected',
@@ -1462,6 +1580,7 @@ export async function cancelReservation(params: {
 
   if (isSupabaseConfigured()) {
     const sb = createSupabaseAdminClient()!;
+    const actorIds = await resolveActorUuids(sb, params.staffActor);
     const found = await lookupReservationByReference(params.bookingReference);
     if (!found) {
       throw new Error('Reservation not found.');
@@ -1488,14 +1607,14 @@ export async function cancelReservation(params: {
       .insert({
         reservation_id: reservation.id,
         cancelled_by_type: 'staff',
-        cancelled_by_staff_id: params.staffActor?.staffId ?? null,
+        cancelled_by_staff_id: actorIds.staffId,
         reason: params.reason,
         was_within_policy: withinPolicy,
         is_exception_override: !withinPolicy && Boolean(params.overrideException),
         policy_deadline_at: reservation.cancellation_deadline_at,
         cancelled_at: nowIso,
         status: 'approved',
-        reviewed_by_staff_id: params.staffActor?.staffId ?? null,
+        reviewed_by_staff_id: actorIds.staffId,
         reviewed_at: nowIso,
         decision_reason: params.reason,
         previous_status: reservation.status,
@@ -1552,7 +1671,7 @@ export async function cancelReservation(params: {
     }
 
     await sb.from('audit_logs').insert({
-      actor_user_id: params.staffActor?.userId ?? null,
+      actor_user_id: actorIds.userId,
       actor_email: params.staffActor?.email ?? 'staff',
       actor_role: params.staffActor?.role ?? 'manager',
       action: 'reservation.cancelled',
@@ -1888,6 +2007,7 @@ export async function confirmPaymentRecord(params: {
 
   if (isSupabaseConfigured()) {
     const sb = createSupabaseAdminClient()!;
+    const actorIds = await resolveActorUuids(sb, params.staffActor);
     const { data: pay } = await sb
       .from('payments')
       .select('*')
@@ -1896,13 +2016,13 @@ export async function confirmPaymentRecord(params: {
     if (!pay) throw new Error('Payment record not found.');
     if (pay.status === 'confirmed') return pay as PaymentRecord;
 
-    const { data: updated } = await sb
+    const { data: updated, error: payErr } = await sb
       .from('payments')
       .update({
         status: 'confirmed',
         method: params.method ?? pay.method,
         provider_reference: params.providerReference ?? pay.provider_reference,
-        verified_by_staff_id: params.staffActor?.staffId ?? null,
+        verified_by_staff_id: actorIds.staffId,
         verified_at: nowIso,
         notes: params.notes ?? pay.notes,
         updated_at: nowIso,
@@ -1910,6 +2030,9 @@ export async function confirmPaymentRecord(params: {
       .eq('id', params.paymentId)
       .select('*')
       .single();
+    if (payErr || !updated) {
+      throw new Error(payErr?.message || 'Could not confirm payment.');
+    }
 
     await sb
       .from('reservations')
@@ -1924,7 +2047,7 @@ export async function confirmPaymentRecord(params: {
 
     if (params.staffActor) {
       await sb.from('audit_logs').insert({
-        actor_user_id: params.staffActor.userId,
+        actor_user_id: actorIds.userId,
         actor_email: params.staffActor.email,
         actor_role: params.staffActor.role,
         action: 'payment.confirmed',
@@ -2038,6 +2161,25 @@ export async function getAdminSnapshot() {
       getHotelSettings(),
     ]);
 
+    const queryChecks: Array<[string, { error: { message: string } | null }]> = [
+      ['guests', guests],
+      ['reservations', reservations],
+      ['payments', payments],
+      ['cancellations', cancellations],
+      ['refunds', refunds],
+      ['housekeeping_tasks', housekeeping],
+      ['maintenance_issues', maintenance],
+      ['notifications', notifications],
+      ['audit_logs', auditLogs],
+      ['chat_conversations', chatConversations],
+      ['chat_messages', chatMessages],
+    ];
+    for (const [table, result] of queryChecks) {
+      if (result.error) {
+        throw new Error(`Supabase ${table} query failed: ${result.error.message}`);
+      }
+    }
+
     return {
       storageMode: getStorageMode(),
       categories,
@@ -2096,18 +2238,24 @@ export async function getStaffUserByEmail(email: string): Promise<StaffUser | nu
 
   if (isSupabaseConfigured()) {
     const sb = createSupabaseAdminClient()!;
-    const { data: userRow } = await sb
+    const { data: userRow, error: uErr } = await sb
       .from('users')
       .select('id, email, full_name, phone, password_hash')
       .eq('email', normalized)
       .maybeSingle();
+    if (uErr) {
+      throw new Error(`Supabase users lookup failed: ${uErr.message}`);
+    }
     if (!userRow) return null;
 
-    const { data: staffRow } = await sb
+    const { data: staffRow, error: sErr } = await sb
       .from('staff')
       .select('id, user_id, department, employment_status, created_at, roles(slug, name)')
       .eq('user_id', userRow.id)
       .maybeSingle();
+    if (sErr) {
+      throw new Error(`Supabase staff lookup failed: ${sErr.message}`);
+    }
     if (!staffRow) return null;
 
     const r = (staffRow as Record<string, unknown>).roles as Record<string, unknown> | null;
@@ -2130,22 +2278,99 @@ export async function getStaffUserByEmail(email: string): Promise<StaffUser | nu
   return db.staff_users.find((s) => s.email.toLowerCase() === normalized) ?? null;
 }
 
+export async function ensureBootstrappedOwnerStaffInStore(params: {
+  email: string;
+  fullName: string;
+}): Promise<StaffUser | null> {
+  const normalized = params.email.trim().toLowerCase();
+  const existing = await getStaffUserByEmail(normalized);
+  if (existing) return existing;
+
+  if (!isSupabaseConfigured()) {
+    return null;
+  }
+
+  const sb = createSupabaseAdminClient()!;
+  const { data: ownerRole, error: roleErr } = await sb
+    .from('roles')
+    .select('id, slug, name')
+    .eq('slug', 'owner')
+    .maybeSingle();
+  if (roleErr || !ownerRole) {
+    return null;
+  }
+
+  let { data: userRow } = await sb
+    .from('users')
+    .select('id, email, full_name, phone')
+    .eq('email', normalized)
+    .maybeSingle();
+
+  if (!userRow) {
+    const { data: insertedUser, error: uErr } = await sb
+      .from('users')
+      .insert({
+        email: normalized,
+        full_name: params.fullName || 'Charlees Hotel Owner',
+        is_active: true,
+      })
+      .select('id, email, full_name, phone')
+      .single();
+    if (uErr || !insertedUser) return null;
+    userRow = insertedUser;
+  }
+
+  const { data: staffRow, error: sErr } = await sb
+    .from('staff')
+    .upsert(
+      {
+        user_id: userRow.id,
+        role_id: ownerRole.id,
+        department: 'Executive Management',
+        employment_status: 'active',
+      },
+      { onConflict: 'user_id' }
+    )
+    .select('id, user_id, department, employment_status, created_at')
+    .single();
+  if (sErr || !staffRow) return null;
+
+  return {
+    id: staffRow.id as string,
+    user_id: staffRow.user_id as string,
+    email: userRow.email as string,
+    full_name: userRow.full_name as string,
+    phone: (userRow.phone as string) || null,
+    role_slug: 'owner',
+    role_name: ownerRole.name as string,
+    department: staffRow.department as string,
+    employment_status: 'active',
+    created_at: staffRow.created_at as string,
+  };
+}
+
 export async function hasActiveOwnerAccount(): Promise<boolean> {
   if (isSupabaseConfigured()) {
     const sb = createSupabaseAdminClient()!;
-    const { data: ownerRole } = await sb
+    const { data: ownerRole, error: roleErr } = await sb
       .from('roles')
       .select('id')
       .eq('slug', 'owner')
       .maybeSingle();
+    if (roleErr) {
+      throw new Error(`Supabase roles check failed: ${roleErr.message}`);
+    }
     if (!ownerRole) return false;
 
-    const { data } = await sb
+    const { data, error } = await sb
       .from('staff')
       .select('id')
       .eq('role_id', ownerRole.id)
       .eq('employment_status', 'active')
       .limit(1);
+    if (error) {
+      throw new Error(`Supabase owner account check failed: ${error.message}`);
+    }
     return Boolean(data && data.length > 0);
   }
 
@@ -2156,28 +2381,29 @@ export async function hasActiveOwnerAccount(): Promise<boolean> {
 export async function getStaffUsers(): Promise<StaffUser[]> {
   if (isSupabaseConfigured()) {
     const sb = createSupabaseAdminClient()!;
-    const { data } = await sb
+    const { data, error } = await sb
       .from('staff')
       .select('id, user_id, department, employment_status, created_at, users(email, full_name, phone, password_hash), roles(slug, name)');
-    if (data) {
-      return data.map((row: Record<string, unknown>) => {
-        const u = row.users as Record<string, unknown>;
-        const r = row.roles as Record<string, unknown>;
-        return {
-          id: row.id as string,
-          user_id: row.user_id as string,
-          email: (u?.email as string) || '',
-          full_name: (u?.full_name as string) || '',
-          phone: (u?.phone as string) || null,
-          role_slug: (r?.slug as RoleSlug) || 'receptionist',
-          role_name: (r?.name as string) || 'Receptionist',
-          department: row.department as string,
-          employment_status: row.employment_status as StaffUser['employment_status'],
-          password_hash: (u?.password_hash as string) || null,
-          created_at: row.created_at as string,
-        };
-      });
+    if (error) {
+      throw new Error(`Supabase staff query failed: ${error.message}`);
     }
+    return (data || []).map((row: Record<string, unknown>) => {
+      const u = row.users as Record<string, unknown>;
+      const r = row.roles as Record<string, unknown>;
+      return {
+        id: row.id as string,
+        user_id: row.user_id as string,
+        email: (u?.email as string) || '',
+        full_name: (u?.full_name as string) || '',
+        phone: (u?.phone as string) || null,
+        role_slug: (r?.slug as RoleSlug) || 'receptionist',
+        role_name: (r?.name as string) || 'Receptionist',
+        department: row.department as string,
+        employment_status: row.employment_status as StaffUser['employment_status'],
+        password_hash: (u?.password_hash as string) || null,
+        created_at: row.created_at as string,
+      };
+    });
   }
   const db = await readRuntimeDb();
   return db.staff_users;
@@ -2197,6 +2423,7 @@ export async function createOrBootstrapStaff(params: {
 
   if (isSupabaseConfigured()) {
     const sb = createSupabaseAdminClient()!;
+    const actorIds = await resolveActorUuids(sb, params.actor);
     const { data: role } = await sb
       .from('roles')
       .select('id, slug, name')
@@ -2229,7 +2456,7 @@ export async function createOrBootstrapStaff(params: {
     if (sErr || !staff) throw new Error(sErr?.message || 'Unable to create staff profile.');
 
     await sb.from('audit_logs').insert({
-      actor_user_id: params.actor?.userId ?? user.id,
+      actor_user_id: actorIds.userId ?? user.id,
       actor_email: params.actor?.email ?? normalizedEmail,
       actor_role: params.actor?.role ?? params.roleSlug,
       action: params.actor ? 'staff.created' : 'staff.owner_bootstrapped',
@@ -2304,6 +2531,7 @@ export async function updateReservationAdmin(params: {
 
   if (isSupabaseConfigured()) {
     const sb = createSupabaseAdminClient()!;
+    const actorIds = await resolveActorUuids(sb, params.actor);
     const { data: existing } = await sb
       .from('reservations')
       .select('*')
@@ -2348,7 +2576,7 @@ export async function updateReservationAdmin(params: {
     }
 
     await sb.from('audit_logs').insert({
-      actor_user_id: params.actor.userId,
+      actor_user_id: actorIds.userId,
       actor_email: params.actor.email,
       actor_role: params.actor.role,
       action: 'reservation.updated',
@@ -2450,6 +2678,7 @@ export async function processRefundAdmin(params: {
 
   if (isSupabaseConfigured()) {
     const sb = createSupabaseAdminClient()!;
+    const actorIds = await resolveActorUuids(sb, params.actor);
     const { data: rf } = await sb
       .from('refunds')
       .select('*')
@@ -2466,13 +2695,13 @@ export async function processRefundAdmin(params: {
     if (parsedDate) patch.refund_date = parsedDate;
     if (params.action === 'approve') {
       patch.request_status = 'approved';
-      patch.approved_by_staff_id = params.actor.staffId;
+      patch.approved_by_staff_id = actorIds.staffId;
     } else if (params.action === 'reject') {
       patch.request_status = 'rejected';
-      patch.approved_by_staff_id = params.actor.staffId;
+      patch.approved_by_staff_id = actorIds.staffId;
     } else if (params.action === 'mark_processing') {
       patch.request_status = 'processing';
-      patch.processed_by_staff_id = params.actor.staffId;
+      patch.processed_by_staff_id = actorIds.staffId;
     } else if (params.action === 'complete') {
       if (!params.providerRefundReference) {
         throw new Error('A provider or bank refund reference is required to complete a refund.');
@@ -2480,7 +2709,7 @@ export async function processRefundAdmin(params: {
       const settledIso = parsedDate || nowIso;
       patch.request_status = 'completed';
       patch.provider_refund_reference = params.providerRefundReference;
-      patch.processed_by_staff_id = params.actor.staffId;
+      patch.processed_by_staff_id = actorIds.staffId;
       patch.refund_date = settledIso;
       patch.completed_at = settledIso;
     } else if (params.action === 'fail') {
@@ -2488,12 +2717,15 @@ export async function processRefundAdmin(params: {
       patch.failure_reason = params.failureReason || 'Provider refund failed.';
     }
 
-    const { data: updated } = await sb
+    const { data: updated, error: upErr } = await sb
       .from('refunds')
       .update(patch)
       .eq('id', params.refundId)
       .select('*')
       .single();
+    if (upErr || !updated) {
+      throw new Error(upErr?.message || 'Could not update refund record.');
+    }
 
     if (params.action === 'complete') {
       await sb
@@ -2507,7 +2739,7 @@ export async function processRefundAdmin(params: {
     }
 
     await sb.from('audit_logs').insert({
-      actor_user_id: params.actor.userId,
+      actor_user_id: actorIds.userId,
       actor_email: params.actor.email,
       actor_role: params.actor.role,
       action: `refund.${params.action}`,
@@ -2598,10 +2830,11 @@ export async function upsertPhysicalRoomAdmin(params: {
 
   if (isSupabaseConfigured()) {
     const sb = createSupabaseAdminClient()!;
+    const actorIds = await resolveActorUuids(sb, params.actor);
     const payload = {
       category_id: params.categoryId,
-      room_number: params.roomNumber,
-      floor_label: params.floorLabel,
+      room_number: params.roomNumber.trim(),
+      floor_label: params.floorLabel.trim(),
       operational_status: params.operationalStatus,
       housekeeping_status: params.housekeepingStatus,
       notes: params.notes ?? '',
@@ -2617,7 +2850,7 @@ export async function upsertPhysicalRoomAdmin(params: {
     if (error || !data) throw new Error(error?.message || 'Failed to save physical room.');
 
     await sb.from('audit_logs').insert({
-      actor_user_id: params.actor.userId,
+      actor_user_id: actorIds.userId,
       actor_email: params.actor.email,
       actor_role: params.actor.role,
       action: params.id ? 'room.updated' : 'room.created',
@@ -2631,12 +2864,13 @@ export async function upsertPhysicalRoomAdmin(params: {
   return withLock(async () => {
     const db = await readRuntimeDb();
     let room: PhysicalRoom;
+    const normalizedRoomNum = params.roomNumber.trim();
     if (params.id) {
       const existing = db.physical_rooms.find((r) => r.id === params.id);
       if (!existing) throw new Error('Room not found.');
       existing.category_id = params.categoryId;
-      existing.room_number = params.roomNumber;
-      existing.floor_label = params.floorLabel;
+      existing.room_number = normalizedRoomNum;
+      existing.floor_label = params.floorLabel.trim();
       existing.operational_status = params.operationalStatus;
       existing.housekeeping_status = params.housekeepingStatus;
       if (params.notes !== undefined) existing.notes = params.notes;
@@ -2644,14 +2878,14 @@ export async function upsertPhysicalRoomAdmin(params: {
       existing.updated_at = nowIso;
       room = existing;
     } else {
-      if (db.physical_rooms.some((r) => r.room_number === params.roomNumber)) {
+      if (db.physical_rooms.some((r) => r.room_number === normalizedRoomNum)) {
         throw new Error('A physical room with this number already exists.');
       }
       room = {
         id: crypto.randomUUID(),
         category_id: params.categoryId,
-        room_number: params.roomNumber,
-        floor_label: params.floorLabel,
+        room_number: normalizedRoomNum,
+        floor_label: params.floorLabel.trim(),
         operational_status: params.operationalStatus,
         housekeeping_status: params.housekeepingStatus,
         notes: params.notes ?? '',
@@ -2678,6 +2912,129 @@ export async function upsertPhysicalRoomAdmin(params: {
   });
 }
 
+export async function bulkCreatePhysicalRoomsAdmin(params: {
+  categoryId: string;
+  roomNumbers: string[];
+  floorLabel: string;
+  operationalStatus: PhysicalRoom['operational_status'];
+  housekeepingStatus: PhysicalRoom['housekeeping_status'];
+  notes?: string;
+  actor: { userId: string; email: string; role: RoleSlug };
+}): Promise<{ created: PhysicalRoom[]; skipped: string[] }> {
+  const nowIso = new Date().toISOString();
+  const uniqueNumbers = Array.from(
+    new Set(params.roomNumbers.map((n) => n.trim()).filter(Boolean))
+  );
+  if (uniqueNumbers.length === 0) {
+    throw new Error('Please provide at least one valid room number.');
+  }
+
+  if (isSupabaseConfigured()) {
+    const sb = createSupabaseAdminClient()!;
+    const actorIds = await resolveActorUuids(sb, params.actor);
+
+    const { data: existingRows, error: existingErr } = await sb
+      .from('physical_rooms')
+      .select('room_number')
+      .in('room_number', uniqueNumbers);
+    if (existingErr) {
+      throw new Error(`Unable to inspect existing rooms: ${existingErr.message}`);
+    }
+    const existingSet = new Set(
+      (existingRows || []).map((r: { room_number: string }) => r.room_number)
+    );
+    const toInsert = uniqueNumbers.filter((num) => !existingSet.has(num));
+    const skipped = uniqueNumbers.filter((num) => existingSet.has(num));
+
+    let created: PhysicalRoom[] = [];
+    if (toInsert.length > 0) {
+      const rows = toInsert.map((num) => ({
+        category_id: params.categoryId,
+        room_number: num,
+        floor_label: params.floorLabel.trim(),
+        operational_status: params.operationalStatus,
+        housekeeping_status: params.housekeepingStatus,
+        notes: params.notes ?? '',
+        is_active: true,
+        updated_at: nowIso,
+      }));
+      const { data: inserted, error: insertErr } = await sb
+        .from('physical_rooms')
+        .insert(rows)
+        .select('*');
+      if (insertErr) {
+        throw new Error(`Bulk room insert failed: ${insertErr.message}`);
+      }
+      created = (inserted || []) as PhysicalRoom[];
+
+      await sb.from('audit_logs').insert({
+        actor_user_id: actorIds.userId,
+        actor_email: params.actor.email,
+        actor_role: params.actor.role,
+        action: 'rooms.bulk_created',
+        entity_type: 'physical_room',
+        entity_id: params.categoryId,
+        details: {
+          created_count: created.length,
+          created_numbers: toInsert,
+          skipped_existing: skipped,
+        },
+      });
+    }
+
+    return { created, skipped };
+  }
+
+  return withLock(async () => {
+    const db = await readRuntimeDb();
+    const existingSet = new Set(db.physical_rooms.map((r) => r.room_number));
+    const created: PhysicalRoom[] = [];
+    const skipped: string[] = [];
+
+    for (const num of uniqueNumbers) {
+      if (existingSet.has(num)) {
+        skipped.push(num);
+        continue;
+      }
+      const room: PhysicalRoom = {
+        id: crypto.randomUUID(),
+        category_id: params.categoryId,
+        room_number: num,
+        floor_label: params.floorLabel.trim(),
+        operational_status: params.operationalStatus,
+        housekeeping_status: params.housekeepingStatus,
+        notes: params.notes ?? '',
+        is_active: true,
+        updated_at: nowIso,
+      };
+      db.physical_rooms.push(room);
+      created.push(room);
+      existingSet.add(num);
+    }
+
+    if (created.length > 0) {
+      db.audit_logs.unshift({
+        id: crypto.randomUUID(),
+        actor_user_id: params.actor.userId,
+        actor_email: params.actor.email,
+        actor_role: params.actor.role,
+        action: 'rooms.bulk_created',
+        entity_type: 'physical_room',
+        entity_id: params.categoryId,
+        details: {
+          created_count: created.length,
+          created_numbers: created.map((r) => r.room_number),
+          skipped_existing: skipped,
+        },
+        created_at: nowIso,
+      });
+      await writeRuntimeDb(db);
+    }
+
+    return { created, skipped };
+  });
+}
+
 export async function updateRoomCategoryAdmin(params: {
   id: string;
   nightly_rate_ngn?: number;
@@ -2693,6 +3050,7 @@ export async function updateRoomCategoryAdmin(params: {
 
   if (isSupabaseConfigured()) {
     const sb = createSupabaseAdminClient()!;
+    const actorIds = await resolveActorUuids(sb, params.actor);
     const patch: Record<string, unknown> = { updated_at: nowIso };
     if (params.nightly_rate_ngn !== undefined) patch.nightly_rate_ngn = params.nightly_rate_ngn;
     if (params.short_description !== undefined) patch.short_description = params.short_description;
@@ -2714,7 +3072,7 @@ export async function updateRoomCategoryAdmin(params: {
     if (error || !data) throw new Error(error?.message || 'Failed to update room category.');
 
     await sb.from('audit_logs').insert({
-      actor_user_id: params.actor.userId,
+      actor_user_id: actorIds.userId,
       actor_email: params.actor.email,
       actor_role: params.actor.role,
       action: 'room_category.updated',
@@ -2769,10 +3127,13 @@ export async function createOrUpdateHousekeepingTask(params: {
 
   if (isSupabaseConfigured()) {
     const sb = createSupabaseAdminClient()!;
+    const actorIds = await resolveActorUuids(sb, params.actor);
     let task: HousekeepingTask;
     if (params.id) {
       const patch: Record<string, unknown> = { status: params.status };
-      if (params.assignedStaffId !== undefined) patch.assigned_staff_id = params.assignedStaffId;
+      if (params.assignedStaffId !== undefined) {
+        patch.assigned_staff_id = toNullableUuid(params.assignedStaffId);
+      }
       if (params.notes !== undefined) patch.notes = params.notes;
       if (params.status === 'completed') patch.completed_at = nowIso;
       if (params.status === 'inspected') patch.inspected_at = nowIso;
@@ -2782,7 +3143,7 @@ export async function createOrUpdateHousekeepingTask(params: {
         .eq('id', params.id)
         .select('*')
         .single();
-      if (error || !data) throw new Error('Housekeeping task update failed.');
+      if (error || !data) throw new Error(error?.message || 'Housekeeping task update failed.');
       task = data as HousekeepingTask;
     } else {
       const { data, error } = await sb
@@ -2791,12 +3152,12 @@ export async function createOrUpdateHousekeepingTask(params: {
           physical_room_id: params.physicalRoomId,
           task_type: params.taskType || 'daily_refresh',
           status: params.status,
-          assigned_staff_id: params.assignedStaffId ?? null,
+          assigned_staff_id: toNullableUuid(params.assignedStaffId),
           notes: params.notes ?? '',
         })
         .select('*')
         .single();
-      if (error || !data) throw new Error('Housekeeping task creation failed.');
+      if (error || !data) throw new Error(error?.message || 'Housekeeping task creation failed.');
       task = data as HousekeepingTask;
     }
 
@@ -2812,7 +3173,7 @@ export async function createOrUpdateHousekeepingTask(params: {
       .eq('id', task.physical_room_id);
 
     await sb.from('audit_logs').insert({
-      actor_user_id: params.actor.userId,
+      actor_user_id: actorIds.userId,
       actor_email: params.actor.email,
       actor_role: params.actor.role,
       action: 'housekeeping.updated',
@@ -2897,12 +3258,15 @@ export async function createOrUpdateMaintenanceIssue(params: {
 
   if (isSupabaseConfigured()) {
     const sb = createSupabaseAdminClient()!;
+    const actorIds = await resolveActorUuids(sb, params.actor);
     let issue: MaintenanceIssue;
     if (params.id) {
       const patch: Record<string, unknown> = {};
       if (params.status) patch.status = params.status;
       if (params.blocksRoom !== undefined) patch.blocks_room = params.blocksRoom;
-      if (params.assignedStaffId !== undefined) patch.assigned_staff_id = params.assignedStaffId;
+      if (params.assignedStaffId !== undefined) {
+        patch.assigned_staff_id = toNullableUuid(params.assignedStaffId);
+      }
       if (params.resolutionNotes !== undefined) patch.resolution_notes = params.resolutionNotes;
       if (params.status === 'resolved') patch.resolved_at = nowIso;
       const { data, error } = await sb
@@ -2911,24 +3275,24 @@ export async function createOrUpdateMaintenanceIssue(params: {
         .eq('id', params.id)
         .select('*')
         .single();
-      if (error || !data) throw new Error('Maintenance update failed.');
+      if (error || !data) throw new Error(error?.message || 'Maintenance update failed.');
       issue = data as MaintenanceIssue;
     } else {
       const { data, error } = await sb
         .from('maintenance_issues')
         .insert({
-          physical_room_id: params.physicalRoomId ?? null,
+          physical_room_id: toNullableUuid(params.physicalRoomId),
           area_label: params.areaLabel || 'General Facility',
           title: params.title || 'Maintenance Issue',
           description: params.description || '',
           priority: params.priority || 'normal',
           blocks_room: Boolean(params.blocksRoom),
           status: params.status || 'open',
-          assigned_staff_id: params.assignedStaffId ?? null,
+          assigned_staff_id: toNullableUuid(params.assignedStaffId),
         })
         .select('*')
         .single();
-      if (error || !data) throw new Error('Maintenance creation failed.');
+      if (error || !data) throw new Error(error?.message || 'Maintenance creation failed.');
       issue = data as MaintenanceIssue;
     }
 
@@ -2948,7 +3312,7 @@ export async function createOrUpdateMaintenanceIssue(params: {
     }
 
     await sb.from('audit_logs').insert({
-      actor_user_id: params.actor.userId,
+      actor_user_id: actorIds.userId,
       actor_email: params.actor.email,
       actor_role: params.actor.role,
       action: params.id ? 'maintenance.updated' : 'maintenance.created',
@@ -3036,9 +3400,11 @@ export async function addMediaAssetAdmin(params: {
 
   if (isSupabaseConfigured()) {
     const sb = createSupabaseAdminClient()!;
+    const actorIds = await resolveActorUuids(sb, params.actor);
     const { data, error } = await sb
       .from('media_assets')
       .insert({
+        ...(isUuid(params.id) ? { id: params.id } : {}),
         title: params.title,
         alt_text: params.alt_text,
         media_type: params.media_type,
@@ -3047,15 +3413,16 @@ export async function addMediaAssetAdmin(params: {
         storage_path: params.storage_path,
         public_url: params.public_url,
         drive_file_id: params.drive_file_id ?? null,
+        ...(typeof params.sort_order === 'number' ? { sort_order: params.sort_order } : {}),
         is_published: true,
-        uploaded_by_staff_id: params.actor.staffId,
+        uploaded_by_staff_id: actorIds.staffId,
       })
       .select('*')
       .single();
-    if (error || !data) throw new Error('Failed to save media asset.');
+    if (error || !data) throw new Error(error?.message || 'Failed to save media asset.');
 
     await sb.from('audit_logs').insert({
-      actor_user_id: params.actor.userId,
+      actor_user_id: actorIds.userId,
       actor_email: params.actor.email,
       actor_role: params.actor.role,
       action: 'media.uploaded',
@@ -3122,7 +3489,7 @@ export async function updateMediaAssetAdmin(params: {
       .eq('id', params.id)
       .select('*')
       .single();
-    if (error || !data) throw new Error('Failed to update media asset.');
+    if (error || !data) throw new Error(error?.message || 'Failed to update media asset.');
     return data as MediaAsset;
   }
 
@@ -3155,9 +3522,11 @@ export async function deleteMediaAssetAdmin(params: {
 
   if (isSupabaseConfigured()) {
     const sb = createSupabaseAdminClient()!;
-    await sb.from('media_assets').delete().eq('id', params.id);
+    const actorIds = await resolveActorUuids(sb, params.actor);
+    const { error } = await sb.from('media_assets').delete().eq('id', params.id);
+    if (error) throw new Error(error.message);
     await sb.from('audit_logs').insert({
-      actor_user_id: params.actor.userId,
+      actor_user_id: actorIds.userId,
       actor_email: params.actor.email,
       actor_role: params.actor.role,
       action: 'media.deleted',
@@ -3194,6 +3563,7 @@ export async function updateHotelSettingsAdmin(params: {
 
   if (isSupabaseConfigured()) {
     const sb = createSupabaseAdminClient()!;
+    const actorIds = await resolveActorUuids(sb, params.actor);
     const current = await getHotelSettings();
     const next: HotelSettings = {
       hotel_profile: { ...current.hotel_profile, ...(params.settings.hotel_profile || {}) },
@@ -3203,14 +3573,15 @@ export async function updateHotelSettingsAdmin(params: {
       },
       analytics: { ...current.analytics, ...(params.settings.analytics || {}) },
     };
-    await sb.from('hotel_settings').upsert([
-      { key: 'hotel_profile', value: next.hotel_profile, updated_by_user_id: params.actor.userId, updated_at: nowIso },
-      { key: 'cancellation_policy', value: next.cancellation_policy, updated_by_user_id: params.actor.userId, updated_at: nowIso },
-      { key: 'analytics', value: next.analytics, updated_by_user_id: params.actor.userId, updated_at: nowIso },
+    const { error: upsertErr } = await sb.from('hotel_settings').upsert([
+      { key: 'hotel_profile', value: next.hotel_profile, updated_by_user_id: actorIds.userId, updated_at: nowIso },
+      { key: 'cancellation_policy', value: next.cancellation_policy, updated_by_user_id: actorIds.userId, updated_at: nowIso },
+      { key: 'analytics', value: next.analytics, updated_by_user_id: actorIds.userId, updated_at: nowIso },
     ]);
+    if (upsertErr) throw new Error(upsertErr.message);
 
     await sb.from('audit_logs').insert({
-      actor_user_id: params.actor.userId,
+      actor_user_id: actorIds.userId,
       actor_email: params.actor.email,
       actor_role: params.actor.role,
       action: 'settings.updated',
@@ -3309,22 +3680,32 @@ export async function recordAnalyticsEvent(params: {
   metadata?: Record<string, unknown>;
 }): Promise<void> {
   const nowIso = new Date().toISOString();
-  if (!isSupabaseConfigured()) {
-    await withLock(async () => {
-      const db = await readRuntimeDb();
-      db.analytics_events.unshift({
-        id: crypto.randomUUID(),
-        event_name: params.event_name,
-        path: params.path,
-        metadata: params.metadata ?? {},
-        created_at: nowIso,
-      });
-      if (db.analytics_events.length > 500) {
-        db.analytics_events = db.analytics_events.slice(0, 500);
-      }
-      await writeRuntimeDb(db);
+  if (isSupabaseConfigured()) {
+    const sb = createSupabaseAdminClient()!;
+    const { error } = await sb.from('analytics_events').insert({
+      event_name: params.event_name,
+      path: params.path,
+      metadata: params.metadata ?? {},
     });
+    if (error) {
+      throw new Error(`Supabase analytics_events insert failed: ${error.message}`);
+    }
+    return;
   }
+  await withLock(async () => {
+    const db = await readRuntimeDb();
+    db.analytics_events.unshift({
+      id: crypto.randomUUID(),
+      event_name: params.event_name,
+      path: params.path,
+      metadata: params.metadata ?? {},
+      created_at: nowIso,
+    });
+    if (db.analytics_events.length > 500) {
+      db.analytics_events = db.analytics_events.slice(0, 500);
+    }
+    await writeRuntimeDb(db);
+  });
 }
 
 export async function getFacilities(): Promise<FacilityItem[]> {
@@ -3343,6 +3724,89 @@ export async function startOrGetGuestChat(params: {
   const nowIso = new Date().toISOString();
   const normalizedEmail = params.guestEmail.trim().toLowerCase();
   const ref = params.bookingReference?.trim().toUpperCase() || null;
+
+  if (isSupabaseConfigured()) {
+    const sb = createSupabaseAdminClient()!;
+    const { data: existing, error: lookupErr } = await sb
+      .from('chat_conversations')
+      .select('*')
+      .eq('status', 'open')
+      .ilike('guest_email', normalizedEmail)
+      .order('last_message_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (lookupErr) throw new Error(lookupErr.message);
+
+    let conversation = existing as ChatConversation | null;
+    if (!conversation) {
+      const { data: created, error: createErr } = await sb
+        .from('chat_conversations')
+        .insert({
+          guest_name: params.guestName.trim(),
+          guest_email: normalizedEmail,
+          booking_reference: ref,
+          status: 'open',
+          unread_staff_count: 1,
+          unread_guest_count: 0,
+          guest_token: crypto.randomBytes(16).toString('hex'),
+          last_message_at: nowIso,
+        })
+        .select('*')
+        .single();
+      if (createErr || !created) {
+        throw new Error(createErr?.message || 'Unable to start guest conversation.');
+      }
+      conversation = created as ChatConversation;
+    } else {
+      const nextUnread = (conversation.unread_staff_count || 0) + 1;
+      const { data: updatedConv, error: updateErr } = await sb
+        .from('chat_conversations')
+        .update({
+          last_message_at: nowIso,
+          unread_staff_count: nextUnread,
+          ...(ref && !conversation.booking_reference ? { booking_reference: ref } : {}),
+        })
+        .eq('id', conversation.id)
+        .select('*')
+        .single();
+      if (updateErr || !updatedConv) {
+        throw new Error(updateErr?.message || 'Unable to update guest conversation.');
+      }
+      conversation = updatedConv as ChatConversation;
+    }
+
+    const senderName = params.guestName.trim() || conversation.guest_name;
+    const { error: msgErr } = await sb.from('chat_messages').insert({
+      conversation_id: conversation.id,
+      sender_type: 'guest',
+      sender_name: senderName,
+      body: params.initialMessage.trim(),
+    });
+    if (msgErr) throw new Error(msgErr.message);
+
+    const { error: notifErr } = await sb.from('notifications').insert({
+      recipient_type: 'staff',
+      recipient_email: normalizedEmail,
+      channel: 'in_app',
+      event_type: 'live_chat_message',
+      title: `Guest Chat from ${conversation.guest_name}`,
+      message: params.initialMessage.trim().slice(0, 140),
+      delivery_status: 'sent',
+    });
+    if (notifErr) throw new Error(notifErr.message);
+
+    const { data: msgs, error: msgsErr } = await sb
+      .from('chat_messages')
+      .select('*')
+      .eq('conversation_id', conversation.id)
+      .order('created_at', { ascending: true });
+    if (msgsErr) throw new Error(msgsErr.message);
+
+    return {
+      conversation,
+      messages: (msgs as ChatMessage[]) || [],
+    };
+  }
 
   return withLock(async () => {
     const db = await readRuntimeDb();
@@ -3406,6 +3870,39 @@ export async function getGuestChatThread(params: {
   conversationId: string;
   guestToken: string;
 }): Promise<{ conversation: ChatConversation; messages: ChatMessage[] } | null> {
+  if (isSupabaseConfigured()) {
+    const sb = createSupabaseAdminClient()!;
+    const { data: conv, error } = await sb
+      .from('chat_conversations')
+      .select('*')
+      .eq('id', params.conversationId)
+      .eq('guest_token', params.guestToken)
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    if (!conv) return null;
+
+    if ((conv as ChatConversation).unread_guest_count > 0) {
+      const { error: clearErr } = await sb
+        .from('chat_conversations')
+        .update({ unread_guest_count: 0 })
+        .eq('id', params.conversationId);
+      if (clearErr) throw new Error(clearErr.message);
+      (conv as ChatConversation).unread_guest_count = 0;
+    }
+
+    const { data: msgs, error: msgsErr } = await sb
+      .from('chat_messages')
+      .select('*')
+      .eq('conversation_id', params.conversationId)
+      .order('created_at', { ascending: true });
+    if (msgsErr) throw new Error(msgsErr.message);
+
+    return {
+      conversation: conv as ChatConversation,
+      messages: (msgs as ChatMessage[]) || [],
+    };
+  }
+
   const db = await readRuntimeDb();
   const conversation = db.chat_conversations.find(
     (c) => c.id === params.conversationId && c.guest_token === params.guestToken
@@ -3428,6 +3925,54 @@ export async function sendGuestChatMessage(params: {
   body: string;
 }): Promise<{ conversation: ChatConversation; messages: ChatMessage[] }> {
   const nowIso = new Date().toISOString();
+
+  if (isSupabaseConfigured()) {
+    const sb = createSupabaseAdminClient()!;
+    const { data: conv, error: convErr } = await sb
+      .from('chat_conversations')
+      .select('*')
+      .eq('id', params.conversationId)
+      .eq('guest_token', params.guestToken)
+      .maybeSingle();
+    if (convErr) throw new Error(convErr.message);
+    if (!conv) throw new Error('Chat session not found or unauthorized.');
+    const conversation = conv as ChatConversation;
+
+    const { error: msgErr } = await sb.from('chat_messages').insert({
+      conversation_id: conversation.id,
+      sender_type: 'guest',
+      sender_name: conversation.guest_name,
+      body: params.body.trim(),
+    });
+    if (msgErr) throw new Error(msgErr.message);
+
+    const { data: updatedConv, error: updateErr } = await sb
+      .from('chat_conversations')
+      .update({
+        status: 'open',
+        last_message_at: nowIso,
+        unread_staff_count: (conversation.unread_staff_count || 0) + 1,
+      })
+      .eq('id', conversation.id)
+      .select('*')
+      .single();
+    if (updateErr || !updatedConv) {
+      throw new Error(updateErr?.message || 'Unable to update conversation timestamp.');
+    }
+
+    const { data: msgs, error: msgsErr } = await sb
+      .from('chat_messages')
+      .select('*')
+      .eq('conversation_id', conversation.id)
+      .order('created_at', { ascending: true });
+    if (msgsErr) throw new Error(msgsErr.message);
+
+    return {
+      conversation: updatedConv as ChatConversation,
+      messages: (msgs as ChatMessage[]) || [],
+    };
+  }
+
   return withLock(async () => {
     const db = await readRuntimeDb();
     const conversation = db.chat_conversations.find(
@@ -3464,6 +4009,64 @@ export async function replyStaffChat(params: {
   actor: { userId: string; email: string; role: RoleSlug; fullName?: string };
 }): Promise<{ conversation: ChatConversation; message: ChatMessage }> {
   const nowIso = new Date().toISOString();
+
+  if (isSupabaseConfigured()) {
+    const sb = createSupabaseAdminClient()!;
+    const actorIds = await resolveActorUuids(sb, params.actor);
+    const { data: conv, error: convErr } = await sb
+      .from('chat_conversations')
+      .select('*')
+      .eq('id', params.conversationId)
+      .maybeSingle();
+    if (convErr) throw new Error(convErr.message);
+    if (!conv) throw new Error('Conversation not found.');
+    const conversation = conv as ChatConversation;
+
+    const senderName = params.actor.fullName || getRoleLabel(params.actor.role);
+    const { data: msg, error: msgErr } = await sb
+      .from('chat_messages')
+      .insert({
+        conversation_id: conversation.id,
+        sender_type: 'staff',
+        sender_name: senderName,
+        body: params.body.trim(),
+      })
+      .select('*')
+      .single();
+    if (msgErr || !msg) throw new Error(msgErr?.message || 'Unable to send reply.');
+
+    const { data: updatedConv, error: updateErr } = await sb
+      .from('chat_conversations')
+      .update({
+        last_message_at: nowIso,
+        unread_staff_count: 0,
+        unread_guest_count: (conversation.unread_guest_count || 0) + 1,
+        status: 'open',
+      })
+      .eq('id', conversation.id)
+      .select('*')
+      .single();
+    if (updateErr || !updatedConv) {
+      throw new Error(updateErr?.message || 'Unable to update conversation status.');
+    }
+
+    const { error: auditErr } = await sb.from('audit_logs').insert({
+      actor_user_id: actorIds.userId,
+      actor_email: params.actor.email,
+      actor_role: params.actor.role,
+      action: 'chat.replied',
+      entity_type: 'chat_conversation',
+      entity_id: conversation.id,
+      details: { guest_email: conversation.guest_email },
+    });
+    if (auditErr) throw new Error(auditErr.message);
+
+    return {
+      conversation: updatedConv as ChatConversation,
+      message: msg as ChatMessage,
+    };
+  }
+
   return withLock(async () => {
     const db = await readRuntimeDb();
     const conversation = db.chat_conversations.find((c) => c.id === params.conversationId);
@@ -3510,6 +4113,31 @@ export async function setChatStatusStaff(params: {
   actor: { userId: string; email: string; role: RoleSlug };
 }): Promise<ChatConversation> {
   const nowIso = new Date().toISOString();
+
+  if (isSupabaseConfigured()) {
+    const sb = createSupabaseAdminClient()!;
+    const actorIds = await resolveActorUuids(sb, params.actor);
+    const { data, error } = await sb
+      .from('chat_conversations')
+      .update({ status: params.status, unread_staff_count: 0 })
+      .eq('id', params.conversationId)
+      .select('*')
+      .single();
+    if (error || !data) throw new Error(error?.message || 'Conversation not found.');
+
+    const { error: auditErr } = await sb.from('audit_logs').insert({
+      actor_user_id: actorIds.userId,
+      actor_email: params.actor.email,
+      actor_role: params.actor.role,
+      action: `chat.${params.status}`,
+      entity_type: 'chat_conversation',
+      entity_id: params.conversationId,
+      details: {},
+    });
+    if (auditErr) throw new Error(auditErr.message);
+    return data as ChatConversation;
+  }
+
   return withLock(async () => {
     const db = await readRuntimeDb();
     const conversation = db.chat_conversations.find((c) => c.id === params.conversationId);
@@ -3535,6 +4163,16 @@ export async function setChatStatusStaff(params: {
 }
 
 export async function markStaffChatRead(conversationId: string): Promise<void> {
+  if (isSupabaseConfigured()) {
+    const sb = createSupabaseAdminClient()!;
+    const { error } = await sb
+      .from('chat_conversations')
+      .update({ unread_staff_count: 0 })
+      .eq('id', conversationId);
+    if (error) throw new Error(error.message);
+    return;
+  }
+
   await withLock(async () => {
     const db = await readRuntimeDb();
     const conversation = db.chat_conversations.find((c) => c.id === conversationId);

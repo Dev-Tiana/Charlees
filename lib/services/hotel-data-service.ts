@@ -4,11 +4,10 @@
  * This service layer isolates all public website pages, booking workflows,
  * and management dashboard modules from the underlying persistence engine.
  *
- * Currently in Development Mode (local mock dataset via store.ts) with
- * Supabase integration paused cleanly in lib/supabase/server.ts.
- * Set NEXT_PUBLIC_ENABLE_SUPABASE_LIVE=true with valid Supabase env vars
- * to switch every query and mutation over to live Supabase PostgreSQL & Storage
- * without rebuilding any UI components.
+ * Activates live Supabase PostgreSQL automatically whenever NEXT_PUBLIC_SUPABASE_URL
+ * and SUPABASE_SERVICE_ROLE_KEY are configured (unless explicitly paused via
+ * NEXT_PUBLIC_ENABLE_SUPABASE_LIVE=false or SUPABASE_INTEGRATION_PAUSED=true).
+ * Falls back cleanly to local preview persistence when Supabase env vars are absent.
  */
 
 import * as store from '@/lib/db/store';
@@ -59,11 +58,13 @@ export const HotelDataService = {
   getStaffUsers: store.getStaffUsers,
   getStaffUserByEmail: store.getStaffUserByEmail,
   hasActiveOwnerAccount: store.hasActiveOwnerAccount,
+  ensureBootstrappedOwnerStaffInStore: store.ensureBootstrappedOwnerStaffInStore,
   createOrBootstrapStaff: store.createOrBootstrapStaff,
   updateReservationAdmin: store.updateReservationAdmin,
   reviewCancellationRequestAdmin: store.reviewCancellationRequestAdmin,
   processRefundAdmin: store.processRefundAdmin,
   upsertPhysicalRoomAdmin: store.upsertPhysicalRoomAdmin,
+  bulkCreatePhysicalRoomsAdmin: store.bulkCreatePhysicalRoomsAdmin,
   updateRoomCategoryAdmin: store.updateRoomCategoryAdmin,
   createOrUpdateHousekeepingTask: store.createOrUpdateHousekeepingTask,
   createOrUpdateMaintenanceIssue: store.createOrUpdateMaintenanceIssue,

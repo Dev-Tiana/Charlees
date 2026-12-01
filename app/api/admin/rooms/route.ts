@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { requireStaffPermission } from '@/lib/auth/session';
-import { updateRoomCategoryAdmin, upsertPhysicalRoomAdmin } from '@/lib/db/store';
+import {
+  bulkCreatePhysicalRoomsAdmin,
+  updateRoomCategoryAdmin,
+  upsertPhysicalRoomAdmin,
+} from '@/lib/db/store';
 
 const physicalRoomSchema = z.object({
   type: z.literal('physical_room'),
@@ -13,6 +17,16 @@ const physicalRoomSchema = z.object({
   housekeepingStatus: z.enum(['clean', 'dirty', 'cleaning', 'inspected']),
   notes: z.string().max(400).optional(),
   isActive: z.boolean().optional(),
+});
+
+const bulkPhysicalRoomsSchema = z.object({
+  type: z.literal('bulk_physical_rooms'),
+  categoryId: z.string().min(1),
+  roomNumbers: z.array(z.string().trim().min(1).max(20)).min(1).max(100),
+  floorLabel: z.string().trim().min(1).max(60),
+  operationalStatus: z.enum(['available', 'occupied', 'maintenance', 'blocked']),
+  housekeepingStatus: z.enum(['clean', 'dirty', 'cleaning', 'inspected']),
+  notes: z.string().max(400).optional(),
 });
 
 const categorySchema = z.object({
@@ -42,6 +56,21 @@ export async function POST(req: NextRequest) {
         actor: { userId: session.userId, email: session.email, role: session.role },
       });
       return NextResponse.json({ ok: true, room });
+    }
+
+    if (body?.type === 'bulk_physical_rooms') {
+      const parsed = bulkPhysicalRoomsSchema.safeParse(body);
+      if (!parsed.success) {
+        return NextResponse.json(
+          { error: 'Please provide between 1 and 100 valid room numbers and a floor label.' },
+          { status: 400 }
+        );
+      }
+      const result = await bulkCreatePhysicalRoomsAdmin({
+        ...parsed.data,
+        actor: { userId: session.userId, email: session.email, role: session.role },
+      });
+      return NextResponse.json({ ok: true, ...result });
     }
 
     if (body?.type === 'category') {

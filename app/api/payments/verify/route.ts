@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { submitBankTransferProof } from '@/lib/db/store';
+import { getHotelSettings, submitBankTransferProof } from '@/lib/db/store';
 import { verifyPaystackTransaction } from '@/lib/payments/paystack';
 
 const bankProofSchema = z.object({
@@ -29,17 +29,26 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const payment = await submitBankTransferProof({
-        bookingReference: parsed.data.bookingReference,
-        senderName: parsed.data.senderName,
-        transferReference: parsed.data.transferReference,
-      });
+      const [payment, settings] = await Promise.all([
+        submitBankTransferProof({
+          bookingReference: parsed.data.bookingReference,
+          senderName: parsed.data.senderName,
+          transferReference: parsed.data.transferReference,
+        }),
+        getHotelSettings(),
+      ]);
+
+      const bankName = settings.hotel_profile.bankName?.trim();
+      const bankNumber = settings.hotel_profile.bankAccountNumber?.trim();
+      const accountClause =
+        bankName && bankNumber
+          ? `into ${bankName} (${bankNumber})`
+          : 'into the hotel designated bank account';
 
       return NextResponse.json({
         ok: true,
         payment,
-        message:
-          'Bank transfer details submitted. Your booking remains Payment Pending Confirmation until our team verifies receipt into GT Bank (0222817122).',
+        message: `Bank transfer details submitted. Your booking remains Payment Pending Confirmation until our team verifies receipt ${accountClause}.`,
       });
     }
 

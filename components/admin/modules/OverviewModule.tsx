@@ -1,6 +1,6 @@
 'use client';
 
-import { ArrowRight } from 'lucide-react';
+import { AlertTriangle, ArrowRight } from 'lucide-react';
 import { AdminSnapshotData } from '@/components/admin/admin-types';
 import { formatLagosDateTime, formatNaira, getLagosDateString } from '@/lib/timezone';
 
@@ -63,7 +63,9 @@ export function OverviewModule({
     {
       label: 'Pending Bank Transfers',
       value: String(pendingTransfers.length),
-      sub: 'Awaiting GT Bank confirmation',
+      sub: data.settings.hotel_profile.bankName
+        ? `Awaiting ${data.settings.hotel_profile.bankName} confirmation`
+        : 'Awaiting bank transfer confirmation',
       actionLabel: 'Confirm Transfers',
       tab: 'bank_transfers',
     },
@@ -85,6 +87,30 @@ export function OverviewModule({
 
   return (
     <div className="space-y-6">
+      {activeRooms.length === 0 ? (
+        <div
+          role="alert"
+          className="bg-amber-50 border border-amber-300 p-4 flex flex-wrap items-center justify-between gap-4 text-xs"
+        >
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-4 h-4 text-amber-800 shrink-0 mt-0.5" aria-hidden="true" />
+            <div className="space-y-1">
+              <p className="font-semibold text-amber-950">Room Inventory Not Yet Configured</p>
+              <p className="text-amber-900">
+                No active physical room numbers exist in the database yet. Public availability checks and direct guest bookings will show zero open rooms until management adds the hotel&apos;s actual room units.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('rooms')}
+            className="px-4 py-2 bg-[#0D0D0E] text-[#FAF9F6] text-xs font-medium hover:bg-[#24211D] whitespace-nowrap"
+          >
+            Go to Room Management
+          </button>
+        </div>
+      ) : null}
+
       {/* KPI Row */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
         {stats.map((item) => (

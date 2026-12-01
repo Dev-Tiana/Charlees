@@ -29,17 +29,32 @@ export async function GET(req: NextRequest) {
       );
     }
 
+    if (parsed.data.checkOut <= parsed.data.checkIn) {
+      return NextResponse.json(
+        { error: 'Check out date must be after check in date.' },
+        { status: 400 }
+      );
+    }
+
     const availability = await checkAvailability(parsed.data.checkIn, parsed.data.checkOut);
+    const inventoryConfigured = availability.some((item) => item.inventoryConfigured);
+    const totalActivePhysicalRooms = availability.reduce(
+      (sum, item) => sum + item.totalActiveRooms,
+      0
+    );
+
     return NextResponse.json({
       checkIn: parsed.data.checkIn,
       checkOut: parsed.data.checkOut,
       timezone: 'Africa/Lagos',
+      inventoryConfigured,
+      totalActivePhysicalRooms,
       availability,
     });
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'Unable to check availability.' },
-      { status: 400 }
+      { error: err instanceof Error ? err.message : 'Unable to check availability right now.' },
+      { status: 500 }
     );
   }
 }

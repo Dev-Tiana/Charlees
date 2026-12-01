@@ -28,6 +28,7 @@ interface AvailabilityPreviewItem {
   category: RoomCategory;
   availableRoomsCount: number;
   totalActiveRooms: number;
+  inventoryConfigured?: boolean;
   isAvailable: boolean;
   nights: number;
 }
@@ -259,38 +260,55 @@ export function AvailabilityBar({
             </button>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {results.map((item) => (
-              <div
-                key={item.category.id}
-                className={`border p-4 flex flex-col justify-between gap-3 ${
-                  item.category.slug === selectedRoom
-                    ? 'border-[#D6B46A] bg-[#1A1814]'
-                    : 'border-[#2C2822] bg-[#0D0D0E]'
-                }`}
-              >
-                <div>
-                  <h3 className="font-display text-xl text-[#FAF9F6]">
-                    {item.category.name}
-                  </h3>
-                  <p className="mt-1 text-xs text-[#A8A298]">
-                    {item.isAvailable
-                      ? `${item.availableRoomsCount} of ${item.totalActiveRooms} rooms open`
-                      : 'Unavailable for selected dates'}
-                  </p>
-                </div>
-                <Link
-                  href={`/book?room=${encodeURIComponent(item.category.slug)}&checkIn=${encodeURIComponent(checkIn)}&checkOut=${encodeURIComponent(checkOut)}&adults=${adults}`}
-                  className={`inline-flex items-center justify-between px-3 py-2 text-[11px] uppercase tracking-[0.16em] font-medium ${
-                    item.isAvailable
-                      ? 'bg-[#D6B46A] text-[#0D0D0E] hover:bg-[#E2C581]'
-                      : 'border border-[#3A352D] text-[#8F897D] pointer-events-none'
+            {results.map((item) => {
+              const unconfigured = item.totalActiveRooms === 0;
+              return (
+                <div
+                  key={item.category.id}
+                  className={`border p-4 flex flex-col justify-between gap-3 ${
+                    item.category.slug === selectedRoom
+                      ? 'border-[#D6B46A] bg-[#1A1814]'
+                      : 'border-[#2C2822] bg-[#0D0D0E]'
                   }`}
                 >
-                  <span>{item.isAvailable ? 'Proceed to Book' : 'Reserved'}</span>
-                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-                </Link>
-              </div>
-            ))}
+                  <div>
+                    <h3 className="font-display text-xl text-[#FAF9F6]">
+                      {item.category.name}
+                    </h3>
+                    <p className="mt-1 text-xs text-[#A8A298]">
+                      {item.isAvailable
+                        ? `${item.availableRoomsCount} of ${item.totalActiveRooms} rooms open`
+                        : unconfigured
+                          ? 'Inventory updating by management'
+                          : 'Reserved for selected dates'}
+                    </p>
+                  </div>
+                  <Link
+                    href={
+                      item.isAvailable
+                        ? `/book?room=${encodeURIComponent(item.category.slug)}&checkIn=${encodeURIComponent(checkIn)}&checkOut=${encodeURIComponent(checkOut)}&adults=${adults}`
+                        : `/rooms/${encodeURIComponent(item.category.slug)}`
+                    }
+                    className={`inline-flex items-center justify-between px-3 py-2 text-[11px] uppercase tracking-[0.16em] font-medium ${
+                      item.isAvailable
+                        ? 'bg-[#D6B46A] text-[#0D0D0E] hover:bg-[#E2C581]'
+                        : unconfigured
+                          ? 'border border-[#3A352D] text-[#D6B46A] hover:border-[#D6B46A]'
+                          : 'border border-[#3A352D] text-[#8F897D] pointer-events-none'
+                    }`}
+                  >
+                    <span>
+                      {item.isAvailable
+                        ? 'Proceed to Book'
+                        : unconfigured
+                          ? 'Inspect Room'
+                          : 'Reserved'}
+                    </span>
+                    <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  </Link>
+                </div>
+              );
+            })}
           </div>
         </div>
       ) : null}
