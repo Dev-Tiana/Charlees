@@ -1,0 +1,708 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net — deny everything unless explicitly matched below
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ------------------------------------------------------------------------
+    // Primitive Helpers (Phase 3)
+    // ------------------------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    // Bootstrapped owner from runtime — zero DB reads, requires email_verified == true
+    function isBootstrappedOwner() {
+      return isVerifiedUser() && request.auth.token.email in ['t42631074@gmail.com', 'eviokpako.c@gmail.com'];
+    }
+
+    function isAdmin() {
+      return isBootstrappedOwner() || (
+        isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isStaff() {
+      return isAdmin() || (
+        isVerifiedUser() && exists(/databases/$(database)/documents/staff_users/$(request.auth.uid))
+      );
+    }
+
+    function isNullableString(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() > 0 && val.size() <= maxLen;
+    }
+
+    function isValidStringList(listVal, maxItems) {
+      return listVal is list
+        && listVal.size() <= maxItems
+        && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= 200));
+    }
+
+    // ------------------------------------------------------------------------
+    // Validation Blueprints (Phase 4)
+    // ------------------------------------------------------------------------
+    function isValidRoomCategory(data) {
+      return data.keys().hasAll(['id', 'slug', 'name', 'nightly_rate_ngn', 'short_description', 'editorial_description', 'verified_amenities', 'is_active', 'sort_order'])
+        && data.keys().hasOnly([
+          'id', 'slug', 'name', 'nightly_rate_ngn', 'short_description', 'editorial_description',
+          'verified_amenities', 'max_guests_note', 'bed_configuration_note', 'dimensions_note',
+          'is_active', 'sort_order'
+        ])
+        && isValidId(data.id)
+        && isNonEmptyString(data.slug, 100)
+        && data.slug.matches('^[a-z0-9\\-]+$')
+        && isNonEmptyString(data.name, 100)
+        && data.nightly_rate_ngn is number && data.nightly_rate_ngn > 0 && data.nightly_rate_ngn <= 100000000
+        && data.short_description is string && data.short_description.size() <= 500
+        && data.editorial_description is string && data.editorial_description.size() <= 2000
+        && isValidStringList(data.verified_amenities, 24)
+        && (!('max_guests_note' in data) || isNullableString(data.max_guests_note, 120))
+        && (!('bed_configuration_note' in data) || isNullableString(data.bed_configuration_note, 120))
+        && (!('dimensions_note' in data) || isNullableString(data.dimensions_note, 120))
+        && data.is_active is bool
+        && data.sort_order is number && data.sort_order >= 0 && data.sort_order <= 1000;
+    }
+
+    function isValidPhysicalRoom(data) {
+      return data.keys().hasAll(['id', 'category_id', 'room_number', 'floor_label', 'operational_status', 'housekeeping_status', 'notes', 'is_active', 'updated_at'])
+        && data.keys().hasOnly([
+          'id', 'category_id', 'room_number', 'floor_label', 'operational_status',
+          'housekeeping_status', 'notes', 'is_active', 'updated_at'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.category_id)
+        && isNonEmptyString(data.room_number, 32)
+        && data.floor_label is string && data.floor_label.size() <= 80
+        && data.operational_status in ['available', 'occupied', 'maintenance', 'blocked']
+        && data.housekeeping_status in ['clean', 'dirty', 'cleaning', 'inspected']
+        && data.notes is string && data.notes.size() <= 500
+        && data.is_active is bool
+        && isNonEmptyString(data.updated_at, 64);
+    }
+
+    function isValidMediaAsset(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'alt_text', 'media_type', 'section_key',
+          'storage_path', 'public_url', 'sort_order', 'is_published', 'created_at'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'alt_text', 'media_type', 'section_key', 'category_slug',
+          'storage_path', 'public_url', 'poster_url', 'object_position',
+          'drive_file_id', 'sort_order', 'is_published', 'uploaded_by_staff_id', 'created_at'
+        ])
+        && isValidId(data.id)
+        && isNonEmptyString(data.title, 255)
+        && isNonEmptyString(data.alt_text, 500)
+        && data.media_type in ['image', 'video']
+        && data.section_key in [
+          'logo', 'hero', 'exterior', 'room_standard', 'room_twin', 'room_deluxe', 'room_luxury',
+          'pool', 'rooftop', 'dining', 'abraka', 'exp_river_ethiope', 'exp_mccarthy_beach', 'exp_abraka_turf', 'gallery'
+        ]
+        && (!('category_slug' in data) || isNullableString(data.category_slug, 100))
+        && isNonEmptyString(data.storage_path, 500)
+        && isNonEmptyString(data.public_url, 1000)
+        && (!('poster_url' in data) || isNullableString(data.poster_url, 1000))
+        && (!('object_position' in data) || data.object_position in ['center', 'center-lower', 'right-mid', 'top-mid'])
+        && (!('drive_file_id' in data) || isNullableString(data.drive_file_id, 200))
+        && data.sort_order is number && data.sort_order >= 0 && data.sort_order <= 10000
+        && data.is_published is bool
+        && (!('uploaded_by_staff_id' in data) || isNullableString(data.uploaded_by_staff_id, 128))
+        && isNonEmptyString(data.created_at, 64);
+    }
+
+    function isValidFacility(data) {
+      return data.keys().hasAll(['id', 'slug', 'name', 'eyebrow', 'section_key', 'summary', 'operating_hours', 'access_note', 'capacity_note', 'highlights'])
+        && data.keys().hasOnly(['id', 'slug', 'name', 'eyebrow', 'section_key', 'summary', 'operating_hours', 'access_note', 'capacity_note', 'highlights'])
+        && isValidId(data.id)
+        && isNonEmptyString(data.slug, 100)
+        && isNonEmptyString(data.name, 120)
+        && data.eyebrow is string && data.eyebrow.size() <= 120
+        && isNonEmptyString(data.section_key, 64)
+        && data.summary is string && data.summary.size() <= 1000
+        && data.operating_hours is string && data.operating_hours.size() <= 120
+        && data.access_note is string && data.access_note.size() <= 400
+        && data.capacity_note is string && data.capacity_note.size() <= 200
+        && isValidStringList(data.highlights, 12);
+    }
+
+    function isValidHotelSettings(data) {
+      return data.keys().hasAll(['hotel_profile', 'cancellation_policy', 'analytics'])
+        && data.keys().hasOnly(['hotel_profile', 'cancellation_policy', 'analytics'])
+        && data.hotel_profile is map
+        && data.hotel_profile.keys().size() <= 20
+        && data.cancellation_policy is map
+        && data.cancellation_policy.keys().size() <= 12
+        && data.analytics is map
+        && data.analytics.keys().size() <= 8;
+    }
+
+    function isValidGuest(data) {
+      return data.keys().hasAll(['id', 'full_name', 'email', 'phone', 'created_at'])
+        && data.keys().hasOnly(['id', 'full_name', 'email', 'phone', 'address', 'nationality', 'notes', 'owner_uid', 'created_at'])
+        && isValidId(data.id)
+        && isNonEmptyString(data.full_name, 150)
+        && isNonEmptyString(data.email, 254)
+        && isNonEmptyString(data.phone, 50)
+        && (!('address' in data) || isNullableString(data.address, 300))
+        && (!('nationality' in data) || isNullableString(data.nationality, 80))
+        && (!('notes' in data) || isNullableString(data.notes, 1000))
+        && (!('owner_uid' in data) || isNullableString(data.owner_uid, 128))
+        && isNonEmptyString(data.created_at, 64);
+    }
+
+    function isValidReservation(data) {
+      return data.keys().hasAll([
+          'id', 'booking_reference', 'category_id', 'primary_guest_id',
+          'check_in_date', 'check_out_date', 'nights', 'adults', 'children',
+          'nightly_rate_ngn', 'total_amount_ngn', 'currency', 'status',
+          'payment_status', 'booking_source', 'special_requests',
+          'cancellation_deadline_at', 'is_same_day_booking', 'created_at', 'updated_at'
+        ])
+        && data.keys().hasOnly([
+          'id', 'booking_reference', 'category_id', 'physical_room_id', 'primary_guest_id', 'owner_uid',
+          'check_in_date', 'check_out_date', 'nights', 'adults', 'children',
+          'nightly_rate_ngn', 'total_amount_ngn', 'currency', 'status',
+          'payment_status', 'booking_source', 'special_requests',
+          'cancellation_deadline_at', 'is_same_day_booking', 'created_at', 'updated_at'
+        ])
+        && isValidId(data.id)
+        && isNonEmptyString(data.booking_reference, 50)
+        && isValidId(data.category_id)
+        && (!('physical_room_id' in data) || isNullableString(data.physical_room_id, 128))
+        && isValidId(data.primary_guest_id)
+        && (!('owner_uid' in data) || isNullableString(data.owner_uid, 128))
+        && isNonEmptyString(data.check_in_date, 20)
+        && isNonEmptyString(data.check_out_date, 20)
+        && data.nights is number && data.nights >= 1 && data.nights <= 365
+        && data.adults is number && data.adults >= 1 && data.adults <= 20
+        && data.children is number && data.children >= 0 && data.children <= 20
+        && data.nightly_rate_ngn is number && data.nightly_rate_ngn >= 0 && data.nightly_rate_ngn <= 100000000
+        && data.total_amount_ngn is number && data.total_amount_ngn > 0 && data.total_amount_ngn <= 1000000000
+        && data.currency == 'NGN'
+        && data.status in ['pending_payment', 'confirmed', 'checked_in', 'checked_out', 'cancellation_requested', 'cancelled', 'no_show']
+        && data.payment_status in ['unpaid', 'pending_verification', 'paid', 'partially_refunded', 'refunded']
+        && data.booking_source in ['website', 'front_desk', 'phone']
+        && data.special_requests is string && data.special_requests.size() <= 1000
+        && isNonEmptyString(data.cancellation_deadline_at, 64)
+        && data.is_same_day_booking is bool
+        && isNonEmptyString(data.created_at, 64)
+        && isNonEmptyString(data.updated_at, 64);
+    }
+
+    function isValidPaymentRecord(data) {
+      return data.keys().hasAll(['id', 'reservation_id', 'amount_ngn', 'method', 'status', 'notes', 'created_at', 'updated_at'])
+        && data.keys().hasOnly([
+          'id', 'reservation_id', 'owner_uid', 'amount_ngn', 'method', 'status',
+          'provider_reference', 'bank_transfer_sender', 'bank_transfer_reference',
+          'verified_by_staff_id', 'verified_at', 'notes', 'created_at', 'updated_at'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.reservation_id)
+        && (!('owner_uid' in data) || isNullableString(data.owner_uid, 128))
+        && data.amount_ngn is number && data.amount_ngn >= 0 && data.amount_ngn <= 1000000000
+        && data.method in ['online_paystack', 'bank_transfer', 'cash', 'pos']
+        && data.status in ['pending', 'pending_verification', 'confirmed', 'failed', 'refunded']
+        && (!('provider_reference' in data) || isNullableString(data.provider_reference, 255))
+        && (!('bank_transfer_sender' in data) || isNullableString(data.bank_transfer_sender, 150))
+        && (!('bank_transfer_reference' in data) || isNullableString(data.bank_transfer_reference, 150))
+        && (!('verified_by_staff_id' in data) || isNullableString(data.verified_by_staff_id, 128))
+        && (!('verified_at' in data) || isNullableString(data.verified_at, 64))
+        && data.notes is string && data.notes.size() <= 500
+        && isNonEmptyString(data.created_at, 64)
+        && isNonEmptyString(data.updated_at, 64);
+    }
+
+    function isValidCancellationRecord(data) {
+      return data.keys().hasAll(['id', 'reservation_id', 'cancelled_by_type', 'reason', 'was_within_policy', 'is_exception_override', 'policy_deadline_at', 'cancelled_at', 'status'])
+        && data.keys().hasOnly([
+          'id', 'reservation_id', 'cancelled_by_type', 'cancelled_by_staff_id', 'reason',
+          'refund_account_name', 'refund_bank_name', 'refund_account_number',
+          'was_within_policy', 'is_exception_override', 'policy_deadline_at', 'cancelled_at',
+          'status', 'decision_reason', 'reviewed_by_staff_id', 'reviewed_at', 'previous_status'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.reservation_id)
+        && data.cancelled_by_type in ['guest', 'staff']
+        && (!('cancelled_by_staff_id' in data) || isNullableString(data.cancelled_by_staff_id, 128))
+        && isNonEmptyString(data.reason, 1000)
+        && (!('refund_account_name' in data) || isNullableString(data.refund_account_name, 150))
+        && (!('refund_bank_name' in data) || isNullableString(data.refund_bank_name, 120))
+        && (!('refund_account_number' in data) || isNullableString(data.refund_account_number, 40))
+        && data.was_within_policy is bool
+        && data.is_exception_override is bool
+        && isNonEmptyString(data.policy_deadline_at, 64)
+        && isNonEmptyString(data.cancelled_at, 64)
+        && data.status in ['requested', 'approved', 'rejected']
+        && (!('decision_reason' in data) || isNullableString(data.decision_reason, 500))
+        && (!('reviewed_by_staff_id' in data) || isNullableString(data.reviewed_by_staff_id, 128))
+        && (!('reviewed_at' in data) || isNullableString(data.reviewed_at, 64))
+        && (!('previous_status' in data) || isNullableString(data.previous_status, 40));
+    }
+
+    function isValidRefundRecord(data) {
+      return data.keys().hasAll(['id', 'reservation_id', 'payment_id', 'idempotency_key', 'eligible', 'amount_ngn', 'request_status', 'requested_at', 'notes'])
+        && data.keys().hasOnly([
+          'id', 'reservation_id', 'cancellation_id', 'payment_id', 'idempotency_key',
+          'eligible', 'amount_ngn', 'original_payment_reference', 'request_status',
+          'provider_refund_reference', 'failure_reason', 'approved_by_staff_id',
+          'processed_by_staff_id', 'requested_at', 'refund_date', 'completed_at', 'notes'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.reservation_id)
+        && (!('cancellation_id' in data) || isNullableString(data.cancellation_id, 128))
+        && isValidId(data.payment_id)
+        && isNonEmptyString(data.idempotency_key, 150)
+        && data.eligible is bool
+        && data.amount_ngn is number && data.amount_ngn >= 0 && data.amount_ngn <= 1000000000
+        && (!('original_payment_reference' in data) || isNullableString(data.original_payment_reference, 255))
+        && data.request_status in ['requested', 'approved', 'rejected', 'processing', 'completed', 'failed']
+        && (!('provider_refund_reference' in data) || isNullableString(data.provider_refund_reference, 255))
+        && (!('failure_reason' in data) || isNullableString(data.failure_reason, 500))
+        && (!('approved_by_staff_id' in data) || isNullableString(data.approved_by_staff_id, 128))
+        && (!('processed_by_staff_id' in data) || isNullableString(data.processed_by_staff_id, 128))
+        && isNonEmptyString(data.requested_at, 64)
+        && (!('refund_date' in data) || isNullableString(data.refund_date, 64))
+        && (!('completed_at' in data) || isNullableString(data.completed_at, 64))
+        && data.notes is string && data.notes.size() <= 500;
+    }
+
+    function isValidHousekeepingTask(data) {
+      return data.keys().hasAll(['id', 'physical_room_id', 'task_type', 'status', 'notes', 'created_at'])
+        && data.keys().hasOnly(['id', 'physical_room_id', 'task_type', 'status', 'assigned_staff_id', 'notes', 'completed_at', 'inspected_at', 'created_at'])
+        && isValidId(data.id)
+        && isValidId(data.physical_room_id)
+        && data.task_type in ['turnover', 'daily_refresh', 'deep_clean', 'inspection']
+        && data.status in ['pending', 'in_progress', 'completed', 'inspected']
+        && (!('assigned_staff_id' in data) || isNullableString(data.assigned_staff_id, 128))
+        && data.notes is string && data.notes.size() <= 500
+        && (!('completed_at' in data) || isNullableString(data.completed_at, 64))
+        && (!('inspected_at' in data) || isNullableString(data.inspected_at, 64))
+        && isNonEmptyString(data.created_at, 64);
+    }
+
+    function isValidMaintenanceIssue(data) {
+      return data.keys().hasAll(['id', 'area_label', 'title', 'description', 'priority', 'blocks_room', 'status', 'resolution_notes', 'created_at'])
+        && data.keys().hasOnly([
+          'id', 'physical_room_id', 'area_label', 'title', 'description',
+          'priority', 'blocks_room', 'status', 'assigned_staff_id',
+          'resolution_notes', 'resolved_at', 'created_at'
+        ])
+        && isValidId(data.id)
+        && (!('physical_room_id' in data) || isNullableString(data.physical_room_id, 128))
+        && isNonEmptyString(data.area_label, 120)
+        && isNonEmptyString(data.title, 200)
+        && data.description is string && data.description.size() <= 1000
+        && data.priority in ['low', 'normal', 'high', 'urgent']
+        && data.blocks_room is bool
+        && data.status in ['open', 'in_progress', 'resolved']
+        && (!('assigned_staff_id' in data) || isNullableString(data.assigned_staff_id, 128))
+        && data.resolution_notes is string && data.resolution_notes.size() <= 500
+        && (!('resolved_at' in data) || isNullableString(data.resolved_at, 64))
+        && isNonEmptyString(data.created_at, 64);
+    }
+
+    function isValidStaffUser(data) {
+      return data.keys().hasAll(['id', 'user_id', 'email', 'full_name', 'role_slug', 'role_name', 'department', 'employment_status', 'created_at'])
+        && data.keys().hasOnly(['id', 'user_id', 'email', 'full_name', 'phone', 'role_slug', 'role_name', 'department', 'employment_status', 'created_at'])
+        && isValidId(data.id)
+        && isNonEmptyString(data.user_id, 128)
+        && isNonEmptyString(data.email, 254)
+        && isNonEmptyString(data.full_name, 150)
+        && (!('phone' in data) || isNullableString(data.phone, 50))
+        && data.role_slug in ['owner', 'administrator', 'manager', 'receptionist', 'accountant', 'housekeeping']
+        && isNonEmptyString(data.role_name, 100)
+        && isNonEmptyString(data.department, 100)
+        && data.employment_status in ['active', 'suspended', 'inactive']
+        && isNonEmptyString(data.created_at, 64);
+    }
+
+    function isValidAdminMarker(data) {
+      return data.keys().hasAll(['uid', 'email', 'role_slug', 'created_at'])
+        && data.keys().hasOnly(['uid', 'email', 'role_slug', 'created_at'])
+        && isNonEmptyString(data.uid, 128)
+        && isNonEmptyString(data.email, 254)
+        && data.role_slug in ['owner', 'administrator']
+        && isNonEmptyString(data.created_at, 64);
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['id', 'recipient_type', 'channel', 'event_type', 'title', 'message', 'is_read', 'delivery_status', 'created_at'])
+        && data.keys().hasOnly(['id', 'recipient_type', 'recipient_email', 'channel', 'event_type', 'title', 'message', 'related_reservation_id', 'is_read', 'delivery_status', 'created_at'])
+        && isValidId(data.id)
+        && data.recipient_type in ['guest', 'staff']
+        && (!('recipient_email' in data) || isNullableString(data.recipient_email, 254))
+        && data.channel in ['in_app', 'email']
+        && isNonEmptyString(data.event_type, 100)
+        && isNonEmptyString(data.title, 200)
+        && isNonEmptyString(data.message, 1000)
+        && (!('related_reservation_id' in data) || isNullableString(data.related_reservation_id, 128))
+        && data.is_read is bool
+        && data.delivery_status in ['queued', 'sent', 'failed', 'skipped']
+        && isNonEmptyString(data.created_at, 64);
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['id', 'actor_email', 'actor_role', 'action', 'entity_type', 'entity_id', 'details', 'created_at'])
+        && data.keys().hasOnly(['id', 'actor_user_id', 'actor_email', 'actor_role', 'action', 'entity_type', 'entity_id', 'details', 'created_at'])
+        && isValidId(data.id)
+        && (!('actor_user_id' in data) || isNullableString(data.actor_user_id, 128))
+        && isNonEmptyString(data.actor_email, 254)
+        && isNonEmptyString(data.actor_role, 64)
+        && isNonEmptyString(data.action, 120)
+        && isNonEmptyString(data.entity_type, 80)
+        && isNonEmptyString(data.entity_id, 128)
+        && data.details is map
+        && data.details.keys().size() <= 20
+        && isNonEmptyString(data.created_at, 64);
+    }
+
+    function isValidChatConversation(data) {
+      return data.keys().hasAll(['id', 'guest_name', 'guest_email', 'status', 'unread_staff_count', 'unread_guest_count', 'guest_token', 'last_message_at', 'created_at'])
+        && data.keys().hasOnly(['id', 'guest_name', 'guest_email', 'booking_reference', 'status', 'unread_staff_count', 'unread_guest_count', 'guest_token', 'last_message_at', 'created_at'])
+        && isValidId(data.id)
+        && isNonEmptyString(data.guest_name, 150)
+        && isNonEmptyString(data.guest_email, 254)
+        && (!('booking_reference' in data) || isNullableString(data.booking_reference, 50))
+        && data.status in ['open', 'resolved']
+        && data.unread_staff_count is number && data.unread_staff_count >= 0 && data.unread_staff_count <= 10000
+        && data.unread_guest_count is number && data.unread_guest_count >= 0 && data.unread_guest_count <= 10000
+        && isNonEmptyString(data.guest_token, 128)
+        && isNonEmptyString(data.last_message_at, 64)
+        && isNonEmptyString(data.created_at, 64);
+    }
+
+    function isValidChatMessage(data) {
+      return data.keys().hasAll(['id', 'conversation_id', 'sender_type', 'sender_name', 'body', 'created_at'])
+        && data.keys().hasOnly(['id', 'conversation_id', 'sender_type', 'sender_name', 'body', 'created_at'])
+        && isValidId(data.id)
+        && isValidId(data.conversation_id)
+        && data.sender_type in ['guest', 'staff']
+        && isNonEmptyString(data.sender_name, 150)
+        && isNonEmptyString(data.body, 2000)
+        && isNonEmptyString(data.created_at, 64);
+    }
+
+    function isValidContactInquiry(data) {
+      return data.keys().hasAll(['id', 'full_name', 'email', 'subject', 'message', 'created_at'])
+        && data.keys().hasOnly(['id', 'full_name', 'email', 'phone', 'subject', 'message', 'created_at'])
+        && isValidId(data.id)
+        && isNonEmptyString(data.full_name, 150)
+        && isNonEmptyString(data.email, 254)
+        && (!('phone' in data) || isNullableString(data.phone, 50))
+        && isNonEmptyString(data.subject, 200)
+        && isNonEmptyString(data.message, 2000)
+        && isNonEmptyString(data.created_at, 64);
+    }
+
+    function isValidAnalyticsEvent(data) {
+      return data.keys().hasAll(['id', 'event_name', 'path', 'metadata', 'created_at'])
+        && data.keys().hasOnly(['id', 'event_name', 'path', 'metadata', 'created_at'])
+        && isValidId(data.id)
+        && isNonEmptyString(data.event_name, 100)
+        && isNonEmptyString(data.path, 255)
+        && data.metadata is map
+        && data.metadata.keys().size() <= 16
+        && isNonEmptyString(data.created_at, 64);
+    }
+
+    // ------------------------------------------------------------------------
+    // Connectivity Ping Document
+    // ------------------------------------------------------------------------
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // ------------------------------------------------------------------------
+    // Public Non-PII Catalog & Published Media Collections
+    // ------------------------------------------------------------------------
+    match /room_categories/{categoryId} {
+      allow get: if isValidId(categoryId) && (existing().is_active == true || isStaff());
+      allow list: if existing().is_active == true || isBootstrappedOwner();
+      allow create: if isVerifiedUser() && isValidId(categoryId) && isValidRoomCategory(incoming()) && isStaff();
+      allow update: if isVerifiedUser() && isValidId(categoryId) && isValidRoomCategory(incoming()) && isStaff()
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'slug', 'nightly_rate_ngn', 'short_description', 'editorial_description',
+          'verified_amenities', 'max_guests_note', 'bed_configuration_note', 'dimensions_note',
+          'is_active', 'sort_order'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(categoryId) && isAdmin();
+    }
+
+    match /physical_rooms/{roomId} {
+      allow get: if isValidId(roomId) && (existing().is_active == true || isStaff());
+      allow list: if existing().is_active == true || isBootstrappedOwner();
+      allow create: if isVerifiedUser() && isValidId(roomId) && isValidPhysicalRoom(incoming()) && isStaff()
+        && exists(/databases/$(database)/documents/room_categories/$(incoming().category_id));
+      allow update: if isVerifiedUser() && isValidId(roomId) && isValidPhysicalRoom(incoming()) && isStaff()
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'category_id', 'room_number', 'floor_label', 'operational_status',
+          'housekeeping_status', 'notes', 'is_active', 'updated_at'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(roomId) && isAdmin();
+    }
+
+    match /media_assets/{mediaId} {
+      allow get: if isValidId(mediaId) && (existing().is_published == true || isStaff());
+      allow list: if existing().is_published == true || isBootstrappedOwner();
+      allow create: if isVerifiedUser() && isValidId(mediaId) && isValidMediaAsset(incoming()) && isStaff();
+      allow update: if isVerifiedUser() && isValidId(mediaId) && isValidMediaAsset(incoming()) && isStaff()
+        && incoming().id == existing().id
+        && incoming().created_at == existing().created_at
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'alt_text', 'section_key', 'category_slug', 'storage_path',
+          'public_url', 'poster_url', 'object_position', 'drive_file_id',
+          'sort_order', 'is_published'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(mediaId) && isStaff();
+    }
+
+    match /facilities/{facilityId} {
+      allow get: if isValidId(facilityId);
+      allow list: if existing().slug is string;
+      allow create: if isVerifiedUser() && isValidId(facilityId) && isValidFacility(incoming()) && isStaff();
+      allow update: if isVerifiedUser() && isValidId(facilityId) && isValidFacility(incoming()) && isStaff()
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'eyebrow', 'summary', 'operating_hours', 'access_note', 'capacity_note', 'highlights'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(facilityId) && isAdmin();
+    }
+
+    match /hotel_settings/{settingId} {
+      allow get: if isValidId(settingId);
+      allow list: if existing().hotel_profile is map || isBootstrappedOwner();
+      allow create: if isVerifiedUser() && isValidId(settingId) && isValidHotelSettings(incoming()) && isAdmin();
+      allow update: if isVerifiedUser() && isValidId(settingId) && isValidHotelSettings(incoming()) && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['hotel_profile', 'cancellation_policy', 'analytics']);
+      allow delete: if false;
+    }
+
+    // ------------------------------------------------------------------------
+    // Private PII & Operational Collections
+    // ------------------------------------------------------------------------
+    match /guests/{guestId} {
+      allow get: if isVerifiedUser() && isValidId(guestId) && (isStaff() || existing().owner_uid == request.auth.uid);
+      allow list: if isBootstrappedOwner() || (isVerifiedUser() && existing().owner_uid == request.auth.uid);
+      allow create: if isVerifiedUser() && isValidId(guestId) && isValidGuest(incoming())
+        && (isStaff() || incoming().owner_uid == request.auth.uid);
+      allow update: if isVerifiedUser() && isValidId(guestId) && isValidGuest(incoming())
+        && incoming().id == existing().id
+        && incoming().created_at == existing().created_at
+        && (
+          isStaff() ||
+          (existing().owner_uid == request.auth.uid && incoming().owner_uid == existing().owner_uid)
+        )
+        && incoming().diff(existing()).affectedKeys().hasOnly(['full_name', 'email', 'phone', 'address', 'nationality', 'notes']);
+      allow delete: if isVerifiedUser() && isValidId(guestId) && isAdmin();
+    }
+
+    match /reservations/{reservationId} {
+      allow get: if isVerifiedUser() && isValidId(reservationId) && (isStaff() || existing().owner_uid == request.auth.uid);
+      allow list: if isBootstrappedOwner() || (isVerifiedUser() && existing().owner_uid == request.auth.uid);
+      allow create: if isVerifiedUser() && isValidId(reservationId) && isValidReservation(incoming())
+        && exists(/databases/$(database)/documents/room_categories/$(incoming().category_id))
+        && (isStaff() || incoming().owner_uid == request.auth.uid);
+      allow update: if isVerifiedUser() && isValidId(reservationId) && isValidReservation(incoming())
+        && incoming().id == existing().id
+        && incoming().booking_reference == existing().booking_reference
+        && incoming().created_at == existing().created_at
+        && (
+          isAdmin() ||
+          (isStaff() && existing().status != 'checked_out' && existing().status != 'cancelled' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'physical_room_id', 'status', 'payment_status', 'special_requests', 'updated_at'
+            ])
+          ) ||
+          (existing().owner_uid == request.auth.uid
+            && existing().status in ['pending_payment', 'confirmed']
+            && incoming().status == 'cancellation_requested'
+            && incoming().owner_uid == existing().owner_uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updated_at'])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(reservationId) && isAdmin();
+    }
+
+    match /payments/{paymentId} {
+      allow get: if isVerifiedUser() && isValidId(paymentId) && (isStaff() || existing().owner_uid == request.auth.uid);
+      allow list: if isBootstrappedOwner() || (isVerifiedUser() && existing().owner_uid == request.auth.uid);
+      allow create: if isVerifiedUser() && isValidId(paymentId) && isValidPaymentRecord(incoming())
+        && exists(/databases/$(database)/documents/reservations/$(incoming().reservation_id))
+        && (isStaff() || incoming().owner_uid == request.auth.uid);
+      allow update: if isVerifiedUser() && isValidId(paymentId) && isValidPaymentRecord(incoming())
+        && incoming().id == existing().id
+        && incoming().reservation_id == existing().reservation_id
+        && incoming().created_at == existing().created_at
+        && (
+          isAdmin() ||
+          (isStaff() && existing().status != 'refunded' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'provider_reference', 'bank_transfer_sender', 'bank_transfer_reference',
+              'verified_by_staff_id', 'verified_at', 'notes', 'updated_at'
+            ])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(paymentId) && isAdmin();
+    }
+
+    match /cancellations/{cancellationId} {
+      allow get: if isVerifiedUser() && isValidId(cancellationId) && isStaff();
+      allow list: if isBootstrappedOwner();
+      allow create: if isVerifiedUser() && isValidId(cancellationId) && isValidCancellationRecord(incoming())
+        && exists(/databases/$(database)/documents/reservations/$(incoming().reservation_id))
+        && isStaff();
+      allow update: if isVerifiedUser() && isValidId(cancellationId) && isValidCancellationRecord(incoming())
+        && isStaff()
+        && incoming().id == existing().id
+        && incoming().reservation_id == existing().reservation_id
+        && (isAdmin() || existing().status == 'requested')
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'decision_reason', 'reviewed_by_staff_id', 'reviewed_at', 'is_exception_override'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(cancellationId) && isAdmin();
+    }
+
+    match /refunds/{refundId} {
+      allow get: if isVerifiedUser() && isValidId(refundId) && isStaff();
+      allow list: if isBootstrappedOwner();
+      allow create: if isVerifiedUser() && isValidId(refundId) && isValidRefundRecord(incoming())
+        && exists(/databases/$(database)/documents/reservations/$(incoming().reservation_id))
+        && isStaff();
+      allow update: if isVerifiedUser() && isValidId(refundId) && isValidRefundRecord(incoming())
+        && isStaff()
+        && incoming().id == existing().id
+        && incoming().reservation_id == existing().reservation_id
+        && (isAdmin() || existing().request_status != 'completed')
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'request_status', 'provider_refund_reference', 'failure_reason',
+          'approved_by_staff_id', 'processed_by_staff_id', 'refund_date', 'completed_at', 'notes'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(refundId) && isAdmin();
+    }
+
+    match /housekeeping_tasks/{taskId} {
+      allow get: if isVerifiedUser() && isValidId(taskId) && isStaff();
+      allow list: if isBootstrappedOwner();
+      allow create: if isVerifiedUser() && isValidId(taskId) && isValidHousekeepingTask(incoming()) && isStaff();
+      allow update: if isVerifiedUser() && isValidId(taskId) && isValidHousekeepingTask(incoming()) && isStaff()
+        && incoming().id == existing().id
+        && incoming().created_at == existing().created_at
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'assigned_staff_id', 'notes', 'completed_at', 'inspected_at']);
+      allow delete: if isVerifiedUser() && isValidId(taskId) && isAdmin();
+    }
+
+    match /maintenance_issues/{issueId} {
+      allow get: if isVerifiedUser() && isValidId(issueId) && isStaff();
+      allow list: if isBootstrappedOwner();
+      allow create: if isVerifiedUser() && isValidId(issueId) && isValidMaintenanceIssue(incoming()) && isStaff();
+      allow update: if isVerifiedUser() && isValidId(issueId) && isValidMaintenanceIssue(incoming()) && isStaff()
+        && incoming().id == existing().id
+        && incoming().created_at == existing().created_at
+        && (isAdmin() || existing().status != 'resolved')
+        && incoming().diff(existing()).affectedKeys().hasOnly(['priority', 'blocks_room', 'status', 'assigned_staff_id', 'resolution_notes', 'resolved_at']);
+      allow delete: if isVerifiedUser() && isValidId(issueId) && isAdmin();
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isVerifiedUser() && isValidId(notificationId) && isStaff();
+      allow list: if isBootstrappedOwner();
+      allow create: if isVerifiedUser() && isValidId(notificationId) && isValidNotification(incoming()) && isStaff();
+      allow update: if isVerifiedUser() && isValidId(notificationId) && isValidNotification(incoming()) && isStaff()
+        && incoming().id == existing().id
+        && incoming().created_at == existing().created_at
+        && incoming().diff(existing()).affectedKeys().hasOnly(['is_read', 'delivery_status']);
+      allow delete: if isVerifiedUser() && isValidId(notificationId) && isAdmin();
+    }
+
+    // Append-only Audit Logs
+    match /audit_logs/{logId} {
+      allow get: if isVerifiedUser() && isValidId(logId) && isStaff();
+      allow list: if isBootstrappedOwner();
+      allow create: if isVerifiedUser() && isValidId(logId) && isValidAuditLog(incoming()) && isStaff();
+      allow update, delete: if false;
+    }
+
+    // Staff & Admin RBAC (Zero self-assigned role escalation)
+    match /staff_users/{staffId} {
+      allow get: if isVerifiedUser() && isValidId(staffId) && (isStaff() || request.auth.uid == staffId);
+      allow list: if isBootstrappedOwner();
+      allow create: if isVerifiedUser() && isValidId(staffId) && isValidStaffUser(incoming()) && isAdmin();
+      allow update: if isVerifiedUser() && isValidId(staffId) && isValidStaffUser(incoming()) && isAdmin()
+        && incoming().id == existing().id
+        && incoming().created_at == existing().created_at
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'user_id', 'email', 'full_name', 'phone', 'role_slug', 'role_name', 'department', 'employment_status'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(staffId) && isAdmin();
+    }
+
+    match /admins/{adminUid} {
+      allow get: if isVerifiedUser() && isValidId(adminUid) && (isAdmin() || request.auth.uid == adminUid);
+      allow list: if isBootstrappedOwner();
+      allow create, update, delete: if isVerifiedUser() && isValidId(adminUid) && isBootstrappedOwner()
+        && (request.method == 'delete' || isValidAdminMarker(incoming()));
+    }
+
+    match /chat_conversations/{conversationId} {
+      allow get: if isVerifiedUser() && isValidId(conversationId) && isStaff();
+      allow list: if isBootstrappedOwner();
+      allow create: if isVerifiedUser() && isValidId(conversationId) && isValidChatConversation(incoming()) && isStaff();
+      allow update: if isVerifiedUser() && isValidId(conversationId) && isValidChatConversation(incoming()) && isStaff()
+        && incoming().id == existing().id
+        && incoming().created_at == existing().created_at
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'unread_staff_count', 'unread_guest_count', 'last_message_at'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(conversationId) && isAdmin();
+    }
+
+    match /chat_messages/{messageId} {
+      allow get: if isVerifiedUser() && isValidId(messageId) && isStaff();
+      allow list: if isBootstrappedOwner();
+      allow create: if isVerifiedUser() && isValidId(messageId) && isValidChatMessage(incoming())
+        && exists(/databases/$(database)/documents/chat_conversations/$(incoming().conversation_id))
+        && isStaff();
+      allow update, delete: if false;
+    }
+
+    match /contact_inquiries/{inquiryId} {
+      allow get: if isVerifiedUser() && isValidId(inquiryId) && isStaff();
+      allow list: if isBootstrappedOwner();
+      allow create: if isVerifiedUser() && isValidId(inquiryId) && isValidContactInquiry(incoming()) && isStaff();
+      allow update, delete: if false;
+    }
+
+    match /analytics_events/{eventId} {
+      allow get: if isVerifiedUser() && isValidId(eventId) && isStaff();
+      allow list: if isBootstrappedOwner();
+      allow create: if isVerifiedUser() && isValidId(eventId) && isValidAnalyticsEvent(incoming()) && isStaff();
+      allow update, delete: if false;
+    }
+  }
+}

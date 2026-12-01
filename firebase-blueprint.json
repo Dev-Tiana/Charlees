@@ -1,0 +1,422 @@
+{
+  "entities": {
+    "RoomCategory": {
+      "title": "RoomCategory",
+      "description": "Hotel room categories (Standard, Twin, Deluxe, Luxury)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "slug": { "type": "string", "pattern": "^[a-z0-9\\-]+$", "maxLength": 100 },
+        "name": { "type": "string", "maxLength": 100 },
+        "nightly_rate_ngn": { "type": "number" },
+        "short_description": { "type": "string", "maxLength": 500 },
+        "editorial_description": { "type": "string", "maxLength": 2000 },
+        "verified_amenities": { "type": "array" },
+        "max_guests_note": { "type": "string", "maxLength": 120 },
+        "bed_configuration_note": { "type": "string", "maxLength": 120 },
+        "dimensions_note": { "type": "string", "maxLength": 120 },
+        "is_active": { "type": "boolean" },
+        "sort_order": { "type": "number" }
+      },
+      "required": ["id", "slug", "name", "nightly_rate_ngn", "is_active", "sort_order"]
+    },
+    "PhysicalRoom": {
+      "title": "PhysicalRoom",
+      "description": "Physical hotel room inventory",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "category_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "room_number": { "type": "string", "maxLength": 32 },
+        "floor_label": { "type": "string", "maxLength": 80 },
+        "operational_status": { "type": "string", "enum": ["available", "occupied", "maintenance", "blocked"] },
+        "housekeeping_status": { "type": "string", "enum": ["clean", "dirty", "cleaning", "inspected"] },
+        "notes": { "type": "string", "maxLength": 500 },
+        "is_active": { "type": "boolean" },
+        "updated_at": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "category_id", "room_number", "operational_status", "housekeeping_status", "is_active"]
+    },
+    "MediaAsset": {
+      "title": "MediaAsset",
+      "description": "Hotel images and videos stored in Firebase Storage with Firestore metadata",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 255 },
+        "alt_text": { "type": "string", "maxLength": 500 },
+        "media_type": { "type": "string", "enum": ["image", "video"] },
+        "section_key": {
+          "type": "string",
+          "enum": [
+            "logo",
+            "hero",
+            "exterior",
+            "room_standard",
+            "room_twin",
+            "room_deluxe",
+            "room_luxury",
+            "pool",
+            "rooftop",
+            "dining",
+            "abraka",
+            "exp_river_ethiope",
+            "exp_mccarthy_beach",
+            "exp_abraka_turf",
+            "gallery"
+          ]
+        },
+        "category_slug": { "type": "string", "maxLength": 100 },
+        "storage_path": { "type": "string", "maxLength": 500 },
+        "public_url": { "type": "string", "maxLength": 1000 },
+        "poster_url": { "type": "string", "maxLength": 1000 },
+        "object_position": { "type": "string", "enum": ["center", "center-lower", "right-mid", "top-mid"] },
+        "drive_file_id": { "type": "string", "maxLength": 200 },
+        "sort_order": { "type": "number" },
+        "is_published": { "type": "boolean" },
+        "uploaded_by_staff_id": { "type": "string", "maxLength": 128 },
+        "created_at": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "title", "alt_text", "media_type", "section_key", "storage_path", "public_url", "sort_order", "is_published", "created_at"]
+    },
+    "FacilityItem": {
+      "title": "FacilityItem",
+      "description": "Hotel facilities such as swimming pool, rooftop lounge, and dining",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "slug": { "type": "string", "maxLength": 100 },
+        "name": { "type": "string", "maxLength": 120 },
+        "eyebrow": { "type": "string", "maxLength": 120 },
+        "section_key": { "type": "string", "maxLength": 64 },
+        "summary": { "type": "string", "maxLength": 1000 },
+        "operating_hours": { "type": "string", "maxLength": 120 },
+        "access_note": { "type": "string", "maxLength": 400 },
+        "capacity_note": { "type": "string", "maxLength": 200 },
+        "highlights": { "type": "array" }
+      },
+      "required": ["id", "slug", "name", "section_key", "summary"]
+    },
+    "HotelSettings": {
+      "title": "HotelSettings",
+      "description": "Hotel profile, cancellation rules, and analytics settings",
+      "type": "object",
+      "properties": {
+        "hotel_profile": { "type": "object" },
+        "cancellation_policy": { "type": "object" },
+        "analytics": { "type": "object" }
+      },
+      "required": ["hotel_profile", "cancellation_policy", "analytics"]
+    },
+    "Guest": {
+      "title": "Guest",
+      "description": "Private guest contact profile",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "full_name": { "type": "string", "maxLength": 150 },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "phone": { "type": "string", "maxLength": 50 },
+        "address": { "type": "string", "maxLength": 300 },
+        "nationality": { "type": "string", "maxLength": 80 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "owner_uid": { "type": "string", "maxLength": 128 },
+        "created_at": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "full_name", "email", "phone", "created_at"]
+    },
+    "Reservation": {
+      "title": "Reservation",
+      "description": "Guest room reservations",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "booking_reference": { "type": "string", "maxLength": 50 },
+        "category_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "physical_room_id": { "type": "string", "maxLength": 128 },
+        "primary_guest_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "owner_uid": { "type": "string", "maxLength": 128 },
+        "check_in_date": { "type": "string", "maxLength": 20 },
+        "check_out_date": { "type": "string", "maxLength": 20 },
+        "nights": { "type": "number" },
+        "adults": { "type": "number" },
+        "children": { "type": "number" },
+        "nightly_rate_ngn": { "type": "number" },
+        "total_amount_ngn": { "type": "number" },
+        "currency": { "type": "string", "enum": ["NGN"] },
+        "status": {
+          "type": "string",
+          "enum": ["pending_payment", "confirmed", "checked_in", "checked_out", "cancellation_requested", "cancelled", "no_show"]
+        },
+        "payment_status": {
+          "type": "string",
+          "enum": ["unpaid", "pending_verification", "paid", "partially_refunded", "refunded"]
+        },
+        "booking_source": { "type": "string", "enum": ["website", "front_desk", "phone"] },
+        "special_requests": { "type": "string", "maxLength": 1000 },
+        "cancellation_deadline_at": { "type": "string", "maxLength": 64 },
+        "is_same_day_booking": { "type": "boolean" },
+        "created_at": { "type": "string", "maxLength": 64 },
+        "updated_at": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "booking_reference", "category_id", "primary_guest_id", "check_in_date", "check_out_date", "nights", "total_amount_ngn", "status", "payment_status", "created_at", "updated_at"]
+    },
+    "PaymentRecord": {
+      "title": "PaymentRecord",
+      "description": "Booking payment transactions",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "reservation_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "owner_uid": { "type": "string", "maxLength": 128 },
+        "amount_ngn": { "type": "number" },
+        "method": { "type": "string", "enum": ["online_paystack", "bank_transfer", "cash", "pos"] },
+        "status": { "type": "string", "enum": ["pending", "pending_verification", "confirmed", "failed", "refunded"] },
+        "provider_reference": { "type": "string", "maxLength": 255 },
+        "bank_transfer_sender": { "type": "string", "maxLength": 150 },
+        "bank_transfer_reference": { "type": "string", "maxLength": 150 },
+        "verified_by_staff_id": { "type": "string", "maxLength": 128 },
+        "verified_at": { "type": "string", "maxLength": 64 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "created_at": { "type": "string", "maxLength": 64 },
+        "updated_at": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "reservation_id", "amount_ngn", "method", "status", "created_at", "updated_at"]
+    },
+    "CancellationRecord": {
+      "title": "CancellationRecord",
+      "description": "Reservation cancellation requests and decisions",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "reservation_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "cancelled_by_type": { "type": "string", "enum": ["guest", "staff"] },
+        "cancelled_by_staff_id": { "type": "string", "maxLength": 128 },
+        "reason": { "type": "string", "maxLength": 1000 },
+        "refund_account_name": { "type": "string", "maxLength": 150 },
+        "refund_bank_name": { "type": "string", "maxLength": 120 },
+        "refund_account_number": { "type": "string", "maxLength": 40 },
+        "was_within_policy": { "type": "boolean" },
+        "is_exception_override": { "type": "boolean" },
+        "policy_deadline_at": { "type": "string", "maxLength": 64 },
+        "cancelled_at": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["requested", "approved", "rejected"] },
+        "decision_reason": { "type": "string", "maxLength": 500 },
+        "reviewed_by_staff_id": { "type": "string", "maxLength": 128 },
+        "reviewed_at": { "type": "string", "maxLength": 64 },
+        "previous_status": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "reservation_id", "cancelled_by_type", "reason", "status", "cancelled_at"]
+    },
+    "RefundRecord": {
+      "title": "RefundRecord",
+      "description": "Refund workflow records",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "reservation_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "cancellation_id": { "type": "string", "maxLength": 128 },
+        "payment_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "idempotency_key": { "type": "string", "maxLength": 150 },
+        "eligible": { "type": "boolean" },
+        "amount_ngn": { "type": "number" },
+        "original_payment_reference": { "type": "string", "maxLength": 255 },
+        "request_status": { "type": "string", "enum": ["requested", "approved", "rejected", "processing", "completed", "failed"] },
+        "provider_refund_reference": { "type": "string", "maxLength": 255 },
+        "failure_reason": { "type": "string", "maxLength": 500 },
+        "approved_by_staff_id": { "type": "string", "maxLength": 128 },
+        "processed_by_staff_id": { "type": "string", "maxLength": 128 },
+        "requested_at": { "type": "string", "maxLength": 64 },
+        "refund_date": { "type": "string", "maxLength": 64 },
+        "completed_at": { "type": "string", "maxLength": 64 },
+        "notes": { "type": "string", "maxLength": 500 }
+      },
+      "required": ["id", "reservation_id", "payment_id", "amount_ngn", "request_status", "requested_at"]
+    },
+    "HousekeepingTask": {
+      "title": "HousekeepingTask",
+      "description": "Room housekeeping and inspection queue",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "physical_room_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "task_type": { "type": "string", "enum": ["turnover", "daily_refresh", "deep_clean", "inspection"] },
+        "status": { "type": "string", "enum": ["pending", "in_progress", "completed", "inspected"] },
+        "assigned_staff_id": { "type": "string", "maxLength": 128 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "completed_at": { "type": "string", "maxLength": 64 },
+        "inspected_at": { "type": "string", "maxLength": 64 },
+        "created_at": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "physical_room_id", "task_type", "status", "created_at"]
+    },
+    "MaintenanceIssue": {
+      "title": "MaintenanceIssue",
+      "description": "Property maintenance logs",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "physical_room_id": { "type": "string", "maxLength": 128 },
+        "area_label": { "type": "string", "maxLength": 120 },
+        "title": { "type": "string", "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "priority": { "type": "string", "enum": ["low", "normal", "high", "urgent"] },
+        "blocks_room": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["open", "in_progress", "resolved"] },
+        "assigned_staff_id": { "type": "string", "maxLength": 128 },
+        "resolution_notes": { "type": "string", "maxLength": 500 },
+        "resolved_at": { "type": "string", "maxLength": 64 },
+        "created_at": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "area_label", "title", "priority", "blocks_room", "status", "created_at"]
+    },
+    "StaffUser": {
+      "title": "StaffUser",
+      "description": "Authorized hotel staff profiles and RBAC roles",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "user_id": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "full_name": { "type": "string", "maxLength": 150 },
+        "phone": { "type": "string", "maxLength": 50 },
+        "role_slug": { "type": "string", "enum": ["owner", "administrator", "manager", "receptionist", "accountant", "housekeeping"] },
+        "role_name": { "type": "string", "maxLength": 100 },
+        "department": { "type": "string", "maxLength": 100 },
+        "employment_status": { "type": "string", "enum": ["active", "suspended", "inactive"] },
+        "created_at": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "user_id", "email", "full_name", "role_slug", "employment_status", "created_at"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Server-verified admin UID allowlist",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "role_slug": { "type": "string", "enum": ["owner", "administrator"] },
+        "created_at": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["uid", "email", "role_slug", "created_at"]
+    },
+    "ChatConversation": {
+      "title": "ChatConversation",
+      "description": "Guest live concierge chat threads",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "guest_name": { "type": "string", "maxLength": 150 },
+        "guest_email": { "type": "string", "format": "email", "maxLength": 254 },
+        "booking_reference": { "type": "string", "maxLength": 50 },
+        "status": { "type": "string", "enum": ["open", "resolved"] },
+        "unread_staff_count": { "type": "number" },
+        "unread_guest_count": { "type": "number" },
+        "guest_token": { "type": "string", "maxLength": 128 },
+        "last_message_at": { "type": "string", "maxLength": 64 },
+        "created_at": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "guest_name", "guest_email", "status", "last_message_at", "created_at"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Messages inside guest live chat conversations",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "conversation_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "sender_type": { "type": "string", "enum": ["guest", "staff"] },
+        "sender_name": { "type": "string", "maxLength": 150 },
+        "body": { "type": "string", "maxLength": 2000 },
+        "created_at": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "conversation_id", "sender_type", "sender_name", "body", "created_at"]
+    },
+    "NotificationRecord": {
+      "title": "NotificationRecord",
+      "description": "Staff and booking notification logs",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "recipient_type": { "type": "string", "enum": ["guest", "staff"] },
+        "recipient_email": { "type": "string", "maxLength": 254 },
+        "channel": { "type": "string", "enum": ["in_app", "email"] },
+        "event_type": { "type": "string", "maxLength": 100 },
+        "title": { "type": "string", "maxLength": 200 },
+        "message": { "type": "string", "maxLength": 1000 },
+        "related_reservation_id": { "type": "string", "maxLength": 128 },
+        "is_read": { "type": "boolean" },
+        "delivery_status": { "type": "string", "enum": ["queued", "sent", "failed", "skipped"] },
+        "created_at": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "recipient_type", "channel", "event_type", "title", "message", "is_read", "delivery_status", "created_at"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Append-only operational audit trail",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "actor_user_id": { "type": "string", "maxLength": 128 },
+        "actor_email": { "type": "string", "maxLength": 254 },
+        "actor_role": { "type": "string", "maxLength": 64 },
+        "action": { "type": "string", "maxLength": 120 },
+        "entity_type": { "type": "string", "maxLength": 80 },
+        "entity_id": { "type": "string", "maxLength": 128 },
+        "details": { "type": "object" },
+        "created_at": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "actor_email", "actor_role", "action", "entity_type", "entity_id", "created_at"]
+    },
+    "ContactInquiry": {
+      "title": "ContactInquiry",
+      "description": "Public website contact form submissions",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "full_name": { "type": "string", "maxLength": 150 },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "phone": { "type": "string", "maxLength": 50 },
+        "subject": { "type": "string", "maxLength": 200 },
+        "message": { "type": "string", "maxLength": 2000 },
+        "created_at": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "full_name", "email", "subject", "message", "created_at"]
+    },
+    "AnalyticsEvent": {
+      "title": "AnalyticsEvent",
+      "description": "Conversion and page interaction telemetry",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "event_name": { "type": "string", "maxLength": 100 },
+        "path": { "type": "string", "maxLength": 255 },
+        "metadata": { "type": "object" },
+        "created_at": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "event_name", "path", "created_at"]
+    }
+  },
+  "firestore": {
+    "/room_categories/{categoryId}": { "schema": { "$ref": "RoomCategory" }, "description": "Room category catalog" },
+    "/physical_rooms/{roomId}": { "schema": { "$ref": "PhysicalRoom" }, "description": "Physical hotel rooms" },
+    "/media_assets/{mediaId}": { "schema": { "$ref": "MediaAsset" }, "description": "Hotel images and videos" },
+    "/facilities/{facilityId}": { "schema": { "$ref": "FacilityItem" }, "description": "Hotel facilities" },
+    "/hotel_settings/{settingId}": { "schema": { "$ref": "HotelSettings" }, "description": "Hotel settings documents" },
+    "/guests/{guestId}": { "schema": { "$ref": "Guest" }, "description": "Private guest profiles" },
+    "/reservations/{reservationId}": { "schema": { "$ref": "Reservation" }, "description": "Guest reservations" },
+    "/payments/{paymentId}": { "schema": { "$ref": "PaymentRecord" }, "description": "Booking payment transactions" },
+    "/cancellations/{cancellationId}": { "schema": { "$ref": "CancellationRecord" }, "description": "Cancellation requests" },
+    "/refunds/{refundId}": { "schema": { "$ref": "RefundRecord" }, "description": "Refund workflow records" },
+    "/housekeeping_tasks/{taskId}": { "schema": { "$ref": "HousekeepingTask" }, "description": "Housekeeping queue" },
+    "/maintenance_issues/{issueId}": { "schema": { "$ref": "MaintenanceIssue" }, "description": "Maintenance tickets" },
+    "/notifications/{notificationId}": { "schema": { "$ref": "NotificationRecord" }, "description": "Operational notifications" },
+    "/audit_logs/{logId}": { "schema": { "$ref": "AuditLog" }, "description": "Immutable operational audit trail" },
+    "/staff_users/{staffId}": { "schema": { "$ref": "StaffUser" }, "description": "Staff user accounts" },
+    "/admins/{adminUid}": { "schema": { "$ref": "AdminMarker" }, "description": "Verified administrator UIDs" },
+    "/chat_conversations/{conversationId}": { "schema": { "$ref": "ChatConversation" }, "description": "Guest live chat threads" },
+    "/chat_messages/{messageId}": { "schema": { "$ref": "ChatMessage" }, "description": "Guest live chat messages" },
+    "/contact_inquiries/{inquiryId}": { "schema": { "$ref": "ContactInquiry" }, "description": "Guest contact inquiries" },
+    "/analytics_events/{eventId}": { "schema": { "$ref": "AnalyticsEvent" }, "description": "Analytics events" }
+  }
+}
