@@ -289,7 +289,7 @@ export default async function HomePage() {
                   asset={rooftopAsset}
                   title={rooftopFacility?.name || 'The Rooftop Lounge'}
                   tone="dark"
-                  maxWidthClass="max-w-lg lg:ml-auto lg:mr-0"
+                  maxWidthClass="max-w-none"
                 />
               </EditorialReveal>
             </div>

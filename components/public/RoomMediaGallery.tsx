@@ -119,17 +119,12 @@ export function RoomMediaGallery({
     const video = videoRef.current;
     if (!video || !isVideoSlide) return;
 
-    const conn = (navigator as Navigator & { connection?: NetworkInformationLike }).connection;
-    const constrainedNetwork = Boolean(
-      conn?.saveData || conn?.effectiveType === '2g' || conn?.effectiveType === 'slow-2g'
-    );
-
     if (!isInView && !userRequestedPlay) {
       video.pause();
       return;
     }
 
-    if ((constrainedNetwork || userPausedRef.current) && !userRequestedPlay) {
+    if (userPausedRef.current && !userRequestedPlay) {
       video.pause();
       return;
     }
@@ -263,7 +258,7 @@ export function RoomMediaGallery({
         className={`relative aspect-[4/3] w-full overflow-hidden bg-[#161513] select-none touch-pan-y focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8C6822] ${
           embeddedInCard
             ? 'border-b border-[#EFEAE0]'
-            : 'rounded-xl border border-[#E6E1D8] shadow-[0_10px_30px_rgba(23,22,20,0.06)]'
+            : 'rounded-none border border-[#E6E1D8] shadow-[0_10px_30px_rgba(23,22,20,0.06)]'
         } ${assets.length > 1 ? 'cursor-grab active:cursor-grabbing' : ''}`}
       >
         {activeAsset?.public_url ? (
@@ -339,7 +334,7 @@ export function RoomMediaGallery({
                       toggleVideoPlayback();
                     }}
                     aria-label={isPlaying ? `Pause ${roomName} video` : `Play ${roomName} video`}
-                    className="absolute bottom-3 left-3 z-10 inline-flex items-center gap-1.5 min-h-[38px] rounded-md px-3 py-1.5 bg-[#0D0D0E]/80 border border-[#FAF9F6]/25 text-[#FAF9F6] text-[11px] uppercase tracking-[0.16em] hover:border-[#D6B46A] hover:text-[#D6B46A] transition-colors"
+                    className="absolute bottom-3 left-3 z-10 inline-flex items-center gap-1.5 min-h-[38px] rounded-none px-3 py-1.5 bg-[#0D0D0E]/80 border border-[#FAF9F6]/25 text-[#FAF9F6] text-[11px] uppercase tracking-[0.16em] hover:border-[#D6B46A] hover:text-[#D6B46A] transition-colors"
                   >
                     {isPlaying ? (
                       <>
@@ -402,7 +397,7 @@ export function RoomMediaGallery({
                 handleStep(-1);
               }}
               aria-label={`Previous ${roomName} visual`}
-              className="absolute left-3 top-1/2 -translate-y-1/2 z-10 h-10 w-10 sm:h-11 sm:w-11 rounded-full bg-[#0D0D0E]/75 border border-[#FAF9F6]/25 text-[#FAF9F6] flex items-center justify-center hover:bg-[#0D0D0E] hover:border-[#D6B46A] transition-colors focus-visible:outline-2 focus-visible:outline-[#D6B46A]"
+              className="absolute left-3 top-1/2 -translate-y-1/2 z-10 h-10 w-10 sm:h-11 sm:w-11 rounded-none bg-[#0D0D0E]/75 border border-[#FAF9F6]/25 text-[#FAF9F6] flex items-center justify-center hover:bg-[#0D0D0E] hover:border-[#D6B46A] transition-colors focus-visible:outline-2 focus-visible:outline-[#D6B46A]"
             >
               <ChevronLeft className="w-5 h-5" aria-hidden="true" />
             </button>
@@ -417,12 +412,12 @@ export function RoomMediaGallery({
                 handleStep(1);
               }}
               aria-label={`Next ${roomName} visual`}
-              className="absolute right-3 top-1/2 -translate-y-1/2 z-10 h-10 w-10 sm:h-11 sm:w-11 rounded-full bg-[#0D0D0E]/75 border border-[#FAF9F6]/25 text-[#FAF9F6] flex items-center justify-center hover:bg-[#0D0D0E] hover:border-[#D6B46A] transition-colors focus-visible:outline-2 focus-visible:outline-[#D6B46A]"
+              className="absolute right-3 top-1/2 -translate-y-1/2 z-10 h-10 w-10 sm:h-11 sm:w-11 rounded-none bg-[#0D0D0E]/75 border border-[#FAF9F6]/25 text-[#FAF9F6] flex items-center justify-center hover:bg-[#0D0D0E] hover:border-[#D6B46A] transition-colors focus-visible:outline-2 focus-visible:outline-[#D6B46A]"
             >
               <ChevronRight className="w-5 h-5" aria-hidden="true" />
             </button>
 
-            <div className="absolute bottom-3 right-3 z-10 rounded-md bg-[#0D0D0E]/85 border border-[#FAF9F6]/15 text-[#FAF9F6] px-2.5 py-1 text-[11px] font-mono-tabular">
+            <div className="absolute bottom-3 right-3 z-10 rounded-none bg-[#0D0D0E]/85 border border-[#FAF9F6]/15 text-[#FAF9F6] px-2.5 py-1 text-[11px] font-mono-tabular">
               {safeIndex + 1} / {assets.length}
               {isVideoSlide ? ' · Video' : ''}
             </div>

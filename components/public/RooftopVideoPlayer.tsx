@@ -25,7 +25,7 @@ export function RooftopVideoPlayer({
   asset,
   title = 'The Rooftop Lounge',
   tone = 'dark',
-  maxWidthClass = 'max-w-lg',
+  maxWidthClass = 'max-w-none',
 }: RooftopVideoPlayerProps) {
   const isDark = tone === 'dark';
   const shouldReduce = useReducedMotion();
@@ -59,7 +59,7 @@ export function RooftopVideoPlayer({
         const visible = entries.some((entry) => entry.isIntersecting);
         setIsInView(visible);
       },
-      { threshold: 0.2, rootMargin: '80px 0px' }
+      { threshold: 0.1, rootMargin: '120px 0px' }
     );
 
     observer.observe(el);
@@ -74,26 +74,19 @@ export function RooftopVideoPlayer({
 
     video.muted = isMuted;
 
-    const conn = (navigator as Navigator & { connection?: NetworkInformationLike }).connection;
-    const constrainedNetwork = Boolean(
-      conn?.saveData || conn?.effectiveType === '2g' || conn?.effectiveType === 'slow-2g'
-    );
-
     if (!isInView && !userRequestedPlay) {
       video.pause();
       return;
     }
 
-    if ((shouldReduce || constrainedNetwork || userPausedRef.current) && !userRequestedPlay) {
+    if (userPausedRef.current && !userRequestedPlay) {
       video.pause();
       return;
     }
 
     const playPromise = video.play();
     if (playPromise && typeof playPromise.catch === 'function') {
-      playPromise.catch(() => {
-        // Poster remains visible if browser autoplay is blocked
-      });
+      playPromise.catch(() => {});
     }
   }, [shouldReduce, isMuted, isInView, userRequestedPlay]);
 
@@ -129,7 +122,7 @@ export function RooftopVideoPlayer({
   return (
     <div ref={containerRef} className={`w-full ${maxWidthClass} mx-auto`}>
       <div
-        className={`relative aspect-[9/16] w-full overflow-hidden border bg-[#0D0D0E] ${
+        className={`relative aspect-[4/3] sm:aspect-[16/10] w-full overflow-hidden border rounded-none bg-[#0D0D0E] ${
           isDark ? 'border-[#2C2822]' : 'border-[#E6E1D8]'
         }`}
       >
@@ -138,7 +131,7 @@ export function RooftopVideoPlayer({
           alt={altText}
           fill
           loading="lazy"
-          sizes="(max-width: 768px) 100vw, 512px"
+          sizes="(max-width: 1024px) 100vw, 1024px"
           referrerPolicy="no-referrer"
           className="object-cover object-center pointer-events-none select-none"
         />
@@ -157,9 +150,7 @@ export function RooftopVideoPlayer({
             onPlay={() => setIsPlaying(true)}
             onPause={() => setIsPlaying(false)}
             onClick={togglePlayback}
-            className={`relative z-[1] block h-full w-full cursor-pointer object-cover object-center transition-opacity duration-300 ${
-              isPlaying ? 'opacity-100' : 'opacity-0'
-            }`}
+            className="relative z-[1] block h-full w-full cursor-pointer object-cover object-center opacity-100"
           />
         ) : null}
 

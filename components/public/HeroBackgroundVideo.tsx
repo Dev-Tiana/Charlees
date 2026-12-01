@@ -155,11 +155,7 @@ export function HeroBackgroundVideo({ videos, src, poster }: HeroBackgroundVideo
         className={`absolute inset-0 z-[1] h-full w-full object-cover ${objectPosClass} opacity-100 pointer-events-none select-none`}
       />
 
-      {/* Subtle architectural contrast gradient so hero text reads clearly over sunlit frames */}
-      <div
-        aria-hidden="true"
-        className="absolute inset-0 z-[2] pointer-events-none bg-gradient-to-t from-[#0D0D0E]/75 via-[#0D0D0E]/20 to-[#0D0D0E]/25"
-      />
+
 
       {/* Accessible ambient motion control placed clear of bottom-right floating buttons */}
       <button

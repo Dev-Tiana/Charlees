@@ -142,26 +142,19 @@ export function ExperienceMediaGallery({
 
     video.muted = isMuted;
 
-    const conn = (navigator as Navigator & { connection?: NetworkInformationLike }).connection;
-    const constrainedNetwork = Boolean(
-      conn?.saveData || conn?.effectiveType === '2g' || conn?.effectiveType === 'slow-2g'
-    );
-
     if (!isInView && !userRequestedPlay) {
       video.pause();
       return;
     }
 
-    if ((shouldReduce || constrainedNetwork || userPausedRef.current) && !userRequestedPlay) {
+    if (userPausedRef.current && !userRequestedPlay) {
       video.pause();
       return;
     }
 
     const playPromise = video.play();
     if (playPromise && typeof playPromise.catch === 'function') {
-      playPromise.catch(() => {
-        // Poster stays visible when browser autoplay is blocked
-      });
+      playPromise.catch(() => {});
     }
   }, [isVideoSlide, safeIndex, shouldReduce, isMuted, isInView, userRequestedPlay]);
 
@@ -364,9 +357,7 @@ export function ExperienceMediaGallery({
                       onPlay={() => setIsPlaying(true)}
                       onPause={() => setIsPlaying(false)}
                       onClick={toggleVideoPlayback}
-                      className={`relative z-[1] h-full w-full ${objectFitClass} ${posClass} transition-opacity duration-300 ${
-                        activeAsset.poster_url && !isPlaying ? 'opacity-0' : 'opacity-100'
-                      }`}
+                      className={`relative z-[1] h-full w-full ${objectFitClass} ${posClass} opacity-100`}
                     />
                   ) : null}
 
