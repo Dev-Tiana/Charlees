@@ -43,8 +43,9 @@ const categorySchema = z.object({
 
 export async function POST(req: NextRequest) {
   try {
-    const session = await requireStaffPermission(req, 'rooms:manage');
     const body = await req.json();
+    const requiredPermission = body?.type === 'category' ? 'rates:manage' : 'rooms:manage';
+    const session = await requireStaffPermission(req, requiredPermission);
 
     if (body?.type === 'physical_room') {
       const parsed = physicalRoomSchema.safeParse(body);

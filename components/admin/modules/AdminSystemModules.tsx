@@ -1,63 +1,339 @@
 'use client';
 
 import { useState } from 'react';
-import { Database, Download, ExternalLink } from 'lucide-react';
-import { RoleSlug } from '@/lib/types';
+import { Check, Database, Download, ExternalLink, Loader2, Pencil, ShieldAlert, UserCheck, UserPlus, X } from 'lucide-react';
+import { PermissionCode, RoleSlug, StaffUser } from '@/lib/types';
 import { formatLagosDateTime, formatNaira } from '@/lib/timezone';
-import { getRoleLabel, roleHasPermission } from '@/lib/auth/permissions';
+import {
+  ALL_PERMISSION_OPTIONS,
+  getPermissionsForRole,
+  getRoleLabel,
+  roleHasPermission,
+  sanitizePermissionsForRole,
+} from '@/lib/auth/permissions';
 import { AdminSnapshotData } from '@/components/admin/admin-types';
 import { useFirebase } from '@/components/firebase/FirebaseProvider';
 import {
+  createStaffFirebaseAuthAccount,
+  createStaffProfileInFirestore,
   FIREBASE_CONSOLE_FIRESTORE_URL,
   FIREBASE_CONSOLE_STORAGE_URL,
   firebaseConfig,
+  updateStaffProfileInFirestore,
 } from '@/lib/firebase/client';
 import { syncCatalogAndMediaToFirestore } from '@/lib/firebase/hotel-store';
+
+const ASSIGNABLE_ROLES: Array<Exclude<RoleSlug, 'owner'>> = [
+  'administrator',
+  'manager',
+  'receptionist',
+  'accountant',
+  'housekeeping',
+];
+
+const PERMISSION_GROUPS: Array<'Operations' | 'Revenue & Finance' | 'Property & Care' | 'Administration'> = [
+  'Operations',
+  'Revenue & Finance',
+  'Property & Care',
+  'Administration',
+];
+
+function statusBadgeClass(status: StaffUser['employment_status']) {
+  if (status === 'active') return 'bg-emerald-50 text-emerald-800 border-emerald-200';
+  if (status === 'suspended') return 'bg-red-50 text-red-800 border-red-200';
+  return 'bg-[#F2EDE4] text-[#5C574F] border-[#D8D1C5]';
+}
 
 export function StaffManagementModule({
   data,
   role,
+  permissions,
+  currentUserId,
   onRefresh,
 }: {
   data: AdminSnapshotData;
   role: RoleSlug;
+  permissions?: PermissionCode[];
+  currentUserId?: string;
   onRefresh: () => Promise<void>;
 }) {
-  const canManage = roleHasPermission(role, 'staff:manage');
+  const isOwner = role === 'owner' && roleHasPermission(role, 'staff:manage', permissions);
+  const { user: firebaseUser } = useFirebase();
+
+  // Create staff state
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
-  const [roleSlug, setRoleSlug] = useState<RoleSlug>('receptionist');
+  const [phone, setPhone] = useState('');
+  const [roleSlug, setRoleSlug] = useState<Exclude<RoleSlug, 'owner'>>('receptionist');
   const [department, setDepartment] = useState('Front Desk');
   const [password, setPassword] = useState('');
+  const [newPermissions, setNewPermissions] = useState<PermissionCode[]>(() =>
+    getPermissionsForRole('receptionist')
+  );
+  const [showCreatePerms, setShowCreatePerms] = useState(false);
+  const [creating, setCreating] = useState(false);
+
+  // Edit staff state
+  const [editingMember, setEditingMember] = useState<StaffUser | null>(null);
+  const [editFullName, setEditFullName] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [editDepartment, setEditDepartment] = useState('');
+  const [editRoleSlug, setEditRoleSlug] = useState<RoleSlug>('receptionist');
+  const [editPermissions, setEditPermissions] = useState<PermissionCode[]>([]);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [statusBusyId, setStatusBusyId] = useState<string | null>(null);
+
   const [error, setError] = useState('');
+  const [successMsg, setSuccessMsg] = useState('');
+
+  const handleRoleChangeOnCreate = (nextRole: Exclude<RoleSlug, 'owner'>) => {
+    setRoleSlug(nextRole);
+    setNewPermissions(getPermissionsForRole(nextRole));
+  };
+
+  const toggleCreatePermission = (code: PermissionCode) => {
+    if (code === 'staff:manage') return;
+    setNewPermissions((prev) =>
+      prev.includes(code) ? prev.filter((p) => p !== code) : [...prev, code]
+    );
+  };
+
+  const toggleEditPermission = (code: PermissionCode) => {
+    if (code === 'staff:manage' && editRoleSlug !== 'owner') return;
+    setEditPermissions((prev) =>
+      prev.includes(code) ? prev.filter((p) => p !== code) : [...prev, code]
+    );
+  };
 
   const handleAddStaff = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isOwner) return;
     setError('');
-    const res = await fetch('/api/admin/staff', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fullName, email, roleSlug, department, password }),
-    });
-    const json = await res.json();
-    if (!res.ok) setError(json.error || 'Could not add staff.');
-    else {
+    setSuccessMsg('');
+
+    const normalizedEmail = email.trim().toLowerCase();
+    if (data.staff.some((s) => s.email.toLowerCase() === normalizedEmail)) {
+      setError(`A staff account with email ${normalizedEmail} already exists.`);
+      return;
+    }
+
+    setCreating(true);
+    try {
+      // 1. Provision Firebase Auth Email/Password account using isolated secondary app
+      const authCreated = await createStaffFirebaseAuthAccount({
+        email: normalizedEmail,
+        password,
+        fullName: fullName.trim(),
+      });
+
+      const resolvedPermissions = sanitizePermissionsForRole(roleSlug, newPermissions);
+
+      // 2. Write authoritative Firestore /staff_users/{uid} record
+      if (firebaseUser) {
+        await createStaffProfileInFirestore({
+          uid: authCreated.uid,
+          email: normalizedEmail,
+          fullName: fullName.trim(),
+          phone: phone.trim() || null,
+          roleSlug,
+          department: department.trim() || 'Operations',
+          permissions: resolvedPermissions,
+        });
+      }
+
+      // 3. Sync staff profile to backend operational store & audit log
+      const res = await fetch('/api/admin/staff', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          uid: authCreated.uid,
+          email: normalizedEmail,
+          fullName: fullName.trim(),
+          phone: phone.trim() || null,
+          roleSlug,
+          department: department.trim() || 'Operations',
+          permissions: resolvedPermissions,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setError(json.error || 'Could not save staff account on server.');
+        return;
+      }
+
       setFullName('');
       setEmail('');
+      setPhone('');
       setPassword('');
+      setDepartment('Front Desk');
+      setRoleSlug('receptionist');
+      setNewPermissions(getPermissionsForRole('receptionist'));
+      setShowCreatePerms(false);
+      setSuccessMsg(`Created staff account for ${normalizedEmail} (${getRoleLabel(roleSlug)}).`);
       await onRefresh();
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/email-already-in-use') {
+        setError('This email already exists in Firebase Authentication.');
+      } else if (code === 'auth/operation-not-allowed') {
+        setError('Email/Password sign-in must be enabled in Firebase Console Authentication > Sign-in method.');
+      } else {
+        setError(err instanceof Error ? err.message : 'Unable to create staff account.');
+      }
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const startEdit = (member: StaffUser) => {
+    setError('');
+    setSuccessMsg('');
+    setEditingMember(member);
+    setEditFullName(member.full_name);
+    setEditPhone(member.phone || '');
+    setEditDepartment(member.department);
+    setEditRoleSlug(member.role_slug);
+    setEditPermissions(sanitizePermissionsForRole(member.role_slug, member.permissions));
+  };
+
+  const handleEditRoleChange = (nextRole: RoleSlug) => {
+    setEditRoleSlug(nextRole);
+    setEditPermissions(getPermissionsForRole(nextRole));
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingMember || !isOwner) return;
+    setSavingEdit(true);
+    setError('');
+    setSuccessMsg('');
+    try {
+      const resolvedPermissions = sanitizePermissionsForRole(editRoleSlug, editPermissions);
+
+      if (firebaseUser && editingMember.user_id) {
+        await updateStaffProfileInFirestore({
+          uid: editingMember.user_id,
+          email: editingMember.email,
+          fullName: editFullName.trim(),
+          phone: editPhone.trim() || null,
+          roleSlug: editRoleSlug,
+          department: editDepartment.trim() || 'Operations',
+          employmentStatus: editingMember.employment_status,
+          permissions: resolvedPermissions,
+        }).catch(() => undefined);
+      }
+
+      const res = await fetch('/api/admin/staff', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targetUidOrId: editingMember.user_id || editingMember.id,
+          fullName: editFullName.trim(),
+          phone: editPhone.trim() || null,
+          department: editDepartment.trim() || 'Operations',
+          roleSlug: editRoleSlug,
+          permissions: resolvedPermissions,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setError(json.error || 'Unable to update staff profile.');
+        return;
+      }
+
+      setSuccessMsg(`Updated profile and permissions for ${editingMember.email}.`);
+      setEditingMember(null);
+      await onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save staff changes.');
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleToggleEmploymentStatus = async (
+    member: StaffUser,
+    nextStatus: StaffUser['employment_status']
+  ) => {
+    if (!isOwner) return;
+    setStatusBusyId(member.id);
+    setError('');
+    setSuccessMsg('');
+    try {
+      if (firebaseUser && member.user_id) {
+        await updateStaffProfileInFirestore({
+          uid: member.user_id,
+          email: member.email,
+          fullName: member.full_name,
+          phone: member.phone,
+          roleSlug: member.role_slug,
+          department: member.department,
+          employmentStatus: nextStatus,
+          permissions: sanitizePermissionsForRole(member.role_slug, member.permissions),
+        }).catch(() => undefined);
+      }
+
+      const res = await fetch('/api/admin/staff', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targetUidOrId: member.user_id || member.id,
+          employmentStatus: nextStatus,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setError(json.error || 'Unable to update staff status.');
+        return;
+      }
+
+      setSuccessMsg(
+        nextStatus === 'active'
+          ? `Restored dashboard access for ${member.email}.`
+          : `Suspended dashboard access for ${member.email}.`
+      );
+      await onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update staff access status.');
+    } finally {
+      setStatusBusyId(null);
     }
   };
 
   return (
     <div className="space-y-6">
-      {canManage ? (
+      {!isOwner ? (
+        <div className="bg-white border border-[#E5DFD5] p-5 text-xs text-[#5C574F]">
+          Only the Hotel Owner may create staff accounts, modify roles, customize permissions, or suspend access.
+        </div>
+      ) : (
         <form onSubmit={handleAddStaff} className="bg-white border border-[#E5DFD5] p-5 space-y-4">
-          <h2 className="text-sm font-semibold text-[#171614]">Add Staff Account</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-[#171614] flex items-center gap-2">
+                <UserPlus className="w-4 h-4 text-[#8C6822]" aria-hidden="true" />
+                <span>Create Staff Account (Firebase Authentication)</span>
+              </h2>
+              <p className="text-[11px] text-[#6B6459] mt-0.5">
+                Creates a Firebase Email/Password user and authoritative Firestore staff profile without signing you out.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowCreatePerms((p) => !p)}
+              className="px-3 py-1.5 text-[11px] border border-[#D8D1C5] bg-[#FAF9F6] text-[#171614] hover:border-[#8C6822]"
+            >
+              {showCreatePerms
+                ? 'Hide Permission Matrix'
+                : `Customize Permissions (${newPermissions.length})`}
+            </button>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <input
               type="text"
               required
+              minLength={2}
               placeholder="Full Name"
               value={fullName}
               onChange={(e) => setFullName(e.target.value)}
@@ -72,26 +348,35 @@ export function StaffManagementModule({
               className="h-9 px-3 text-xs border border-[#D8D1C5] bg-[#FAF9F6]"
             />
             <input
+              type="text"
+              placeholder="Phone (Optional)"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              className="h-9 px-3 text-xs border border-[#D8D1C5] bg-[#FAF9F6]"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            <input
               type="password"
               required
               minLength={8}
-              placeholder="Temporary Password (min 8 chars)"
+              placeholder="Initial Password (min 8 chars)"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               className="h-9 px-3 text-xs border border-[#D8D1C5] bg-[#FAF9F6]"
             />
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <select
+              aria-label="Staff role"
               value={roleSlug}
-              onChange={(e) => setRoleSlug(e.target.value as RoleSlug)}
+              onChange={(e) => handleRoleChangeOnCreate(e.target.value as Exclude<RoleSlug, 'owner'>)}
               className="h-9 px-3 text-xs border border-[#D8D1C5] bg-[#FAF9F6]"
             >
-              <option value="administrator">Administrator</option>
-              <option value="manager">Manager</option>
-              <option value="receptionist">Receptionist</option>
-              <option value="accountant">Accountant</option>
-              <option value="housekeeping">Housekeeping</option>
+              {ASSIGNABLE_ROLES.map((r) => (
+                <option key={r} value={r}>
+                  {getRoleLabel(r)}
+                </option>
+              ))}
             </select>
             <input
               type="text"
@@ -101,11 +386,183 @@ export function StaffManagementModule({
               onChange={(e) => setDepartment(e.target.value)}
               className="h-9 px-3 text-xs border border-[#D8D1C5] bg-[#FAF9F6]"
             />
-            <button type="submit" className="h-9 bg-[#0D0D0E] text-[#FAF9F6] text-xs font-medium hover:bg-[#24211D]">
-              Create Staff Member
+            <button
+              type="submit"
+              disabled={creating}
+              className="h-9 inline-flex items-center justify-center gap-2 bg-[#0D0D0E] text-[#FAF9F6] text-xs font-medium hover:bg-[#24211D] disabled:opacity-60"
+            >
+              {creating ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : null}
+              <span>{creating ? 'Creating Account...' : 'Create Staff Member'}</span>
             </button>
           </div>
-          {error ? <p className="text-xs text-red-700">{error}</p> : null}
+
+          {showCreatePerms ? (
+            <div className="border-t border-[#EFEAE0] pt-4 space-y-3">
+              <p className="text-[11px] font-medium uppercase tracking-wider text-[#8C6822]">
+                Granular Module Permissions for {getRoleLabel(roleSlug)}
+              </p>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                {PERMISSION_GROUPS.map((group) => (
+                  <div key={group} className="space-y-1.5 bg-[#FAF8F4] border border-[#EAE2D3] p-3">
+                    <p className="text-[10px] font-semibold uppercase tracking-wider text-[#6B6459]">
+                      {group}
+                    </p>
+                    {ALL_PERMISSION_OPTIONS.filter(
+                      (opt) => opt.group === group && opt.code !== 'staff:manage'
+                    ).map((opt) => (
+                      <label
+                        key={opt.code}
+                        className="flex items-start gap-2 text-[11px] text-[#171614] cursor-pointer"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={newPermissions.includes(opt.code)}
+                          onChange={() => toggleCreatePermission(opt.code)}
+                          className="mt-0.5"
+                        />
+                        <span>{opt.label}</span>
+                      </label>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
+        </form>
+      )}
+
+      {error ? (
+        <p role="alert" className="text-xs text-red-800 bg-red-50 border border-red-200 p-3">
+          {error}
+        </p>
+      ) : null}
+      {successMsg ? (
+        <p className="text-xs text-emerald-900 bg-emerald-50 border border-emerald-200 p-3">
+          {successMsg}
+        </p>
+      ) : null}
+
+      {editingMember && isOwner ? (
+        <form onSubmit={handleSaveEdit} className="bg-white border border-[#8C6822]/40 p-5 space-y-4">
+          <div className="flex items-center justify-between border-b border-[#EFEAE0] pb-3">
+            <div>
+              <h3 className="text-sm font-semibold text-[#171614]">
+                Edit Staff Profile &amp; Permissions · {editingMember.email}
+              </h3>
+              <p className="text-[11px] text-[#6B6459]">
+                Role and permission updates take effect immediately across APIs and navigation.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setEditingMember(null)}
+              className="p-1.5 border border-[#D8D1C5] text-[#5C574F] hover:text-[#171614]"
+              aria-label="Close editor"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            <div>
+              <label className="block text-[11px] text-[#5C574F] mb-1">Full Name</label>
+              <input
+                type="text"
+                required
+                value={editFullName}
+                onChange={(e) => setEditFullName(e.target.value)}
+                className="w-full h-9 px-3 text-xs border border-[#D8D1C5] bg-[#FAF9F6]"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-[#5C574F] mb-1">Phone</label>
+              <input
+                type="text"
+                value={editPhone}
+                onChange={(e) => setEditPhone(e.target.value)}
+                className="w-full h-9 px-3 text-xs border border-[#D8D1C5] bg-[#FAF9F6]"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-[#5C574F] mb-1">Department</label>
+              <input
+                type="text"
+                required
+                value={editDepartment}
+                onChange={(e) => setEditDepartment(e.target.value)}
+                className="w-full h-9 px-3 text-xs border border-[#D8D1C5] bg-[#FAF9F6]"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-[#5C574F] mb-1">Assigned Role</label>
+              {editingMember.role_slug === 'owner' ? (
+                <input
+                  type="text"
+                  disabled
+                  value="Owner (Locked)"
+                  className="w-full h-9 px-3 text-xs border border-[#D8D1C5] bg-[#F2EDE4] text-[#5C574F]"
+                />
+              ) : (
+                <select
+                  value={editRoleSlug}
+                  onChange={(e) => handleEditRoleChange(e.target.value as RoleSlug)}
+                  className="w-full h-9 px-3 text-xs border border-[#D8D1C5] bg-[#FAF9F6]"
+                >
+                  {ASSIGNABLE_ROLES.map((r) => (
+                    <option key={r} value={r}>
+                      {getRoleLabel(r)}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+          </div>
+
+          {editingMember.role_slug !== 'owner' ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+              {PERMISSION_GROUPS.map((group) => (
+                <div key={group} className="space-y-1.5 bg-[#FAF8F4] border border-[#EAE2D3] p-3">
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-[#6B6459]">
+                    {group}
+                  </p>
+                  {ALL_PERMISSION_OPTIONS.filter(
+                    (opt) => opt.group === group && opt.code !== 'staff:manage'
+                  ).map((opt) => (
+                    <label
+                      key={opt.code}
+                      className="flex items-start gap-2 text-[11px] text-[#171614] cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={editPermissions.includes(opt.code)}
+                        onChange={() => toggleEditPermission(opt.code)}
+                        className="mt-0.5"
+                      />
+                      <span>{opt.label}</span>
+                    </label>
+                  ))}
+                </div>
+              ))}
+            </div>
+          ) : null}
+
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setEditingMember(null)}
+              className="h-9 px-4 border border-[#D8D1C5] text-xs text-[#5C574F] hover:text-[#171614]"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={savingEdit}
+              className="h-9 px-5 inline-flex items-center gap-1.5 bg-[#0D0D0E] text-[#FAF9F6] text-xs font-medium hover:bg-[#24211D] disabled:opacity-60"
+            >
+              <Check className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{savingEdit ? 'Saving...' : 'Save Staff Changes'}</span>
+            </button>
+          </div>
         </form>
       ) : null}
 
@@ -113,23 +570,82 @@ export function StaffManagementModule({
         <table className="w-full text-left text-xs">
           <thead className="bg-[#FAF8F4] border-b border-[#E5DFD5] text-[#5C574F]">
             <tr>
-              <th className="py-3 px-4 font-medium">Name</th>
-              <th className="py-3 px-4 font-medium">Email</th>
-              <th className="py-3 px-4 font-medium">Role</th>
-              <th className="py-3 px-4 font-medium">Department</th>
+              <th className="py-3 px-4 font-medium">Staff Member</th>
+              <th className="py-3 px-4 font-medium">Role &amp; Department</th>
+              <th className="py-3 px-4 font-medium">Permissions</th>
               <th className="py-3 px-4 font-medium">Status</th>
+              {isOwner ? <th className="py-3 px-4 font-medium text-right">Actions</th> : null}
             </tr>
           </thead>
           <tbody className="divide-y divide-[#F2EDE4]">
-            {data.staff.map((member) => (
-              <tr key={member.id} className="hover:bg-[#FAF8F4]">
-                <td className="py-3 px-4 font-medium text-[#171614]">{member.full_name}</td>
-                <td className="py-3 px-4 text-[#5C574F]">{member.email}</td>
-                <td className="py-3 px-4 font-medium text-[#171614]">{getRoleLabel(member.role_slug)}</td>
-                <td className="py-3 px-4 text-[#5C574F]">{member.department}</td>
-                <td className="py-3 px-4 capitalize text-[#3F3A32]">{member.employment_status}</td>
-              </tr>
-            ))}
+            {data.staff.map((member) => {
+              const memberPerms = sanitizePermissionsForRole(member.role_slug, member.permissions);
+              const isSelfOrOwner =
+                member.role_slug === 'owner' ||
+                (Boolean(currentUserId) && member.user_id === currentUserId);
+              return (
+                <tr key={member.id} className="hover:bg-[#FAF8F4]">
+                  <td className="py-3 px-4">
+                    <p className="font-medium text-[#171614]">{member.full_name}</p>
+                    <p className="text-[11px] text-[#5C574F]">{member.email}</p>
+                    {member.phone ? (
+                      <p className="text-[11px] font-mono text-[#6B6459]">{member.phone}</p>
+                    ) : null}
+                  </td>
+                  <td className="py-3 px-4">
+                    <p className="font-medium text-[#171614]">{getRoleLabel(member.role_slug)}</p>
+                    <p className="text-[11px] text-[#6B6459]">{member.department}</p>
+                  </td>
+                  <td className="py-3 px-4 font-mono tabular-nums text-[11px] text-[#5C574F]">
+                    {memberPerms.length} granted
+                  </td>
+                  <td className="py-3 px-4">
+                    <span
+                      className={`inline-block px-2 py-0.5 border text-[11px] capitalize font-medium ${statusBadgeClass(
+                        member.employment_status
+                      )}`}
+                    >
+                      {member.employment_status}
+                    </span>
+                  </td>
+                  {isOwner ? (
+                    <td className="py-3 px-4 text-right whitespace-nowrap space-x-2">
+                      <button
+                        type="button"
+                        onClick={() => startEdit(member)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#D8D1C5] text-[11px] text-[#171614] hover:border-[#8C6822]"
+                      >
+                        <Pencil className="w-3 h-3" aria-hidden="true" />
+                        <span>Edit</span>
+                      </button>
+                      {!isSelfOrOwner ? (
+                        member.employment_status === 'active' ? (
+                          <button
+                            type="button"
+                            disabled={statusBusyId === member.id}
+                            onClick={() => handleToggleEmploymentStatus(member, 'suspended')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 border border-red-200 text-[11px] text-red-800 hover:bg-red-50 disabled:opacity-50"
+                          >
+                            <ShieldAlert className="w-3 h-3" aria-hidden="true" />
+                            <span>Suspend</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={statusBusyId === member.id}
+                            onClick={() => handleToggleEmploymentStatus(member, 'active')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 border border-emerald-200 text-[11px] text-emerald-800 hover:bg-emerald-50 disabled:opacity-50"
+                          >
+                            <UserCheck className="w-3 h-3" aria-hidden="true" />
+                            <span>Activate</span>
+                          </button>
+                        )
+                      ) : null}
+                    </td>
+                  ) : null}
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
@@ -352,13 +868,15 @@ export function AuditLogsModule({ data }: { data: AdminSnapshotData }) {
 export function SettingsModule({
   data,
   role,
+  permissions,
   onRefresh,
 }: {
   data: AdminSnapshotData;
   role: RoleSlug;
+  permissions?: PermissionCode[];
   onRefresh: () => Promise<void>;
 }) {
-  const canManage = roleHasPermission(role, 'settings:manage');
+  const canManage = roleHasPermission(role, 'settings:manage', permissions);
   const { user, signInWithGoogle } = useFirebase();
   const [profile, setProfile] = useState(data.settings.hotel_profile);
   const [policy, setPolicy] = useState(data.settings.cancellation_policy);

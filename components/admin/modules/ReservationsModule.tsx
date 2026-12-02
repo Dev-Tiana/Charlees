@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { Plus } from 'lucide-react';
-import { PaymentMethod, Reservation, RoleSlug } from '@/lib/types';
+import { PaymentMethod, PermissionCode, Reservation, RoleSlug } from '@/lib/types';
 import { formatNaira, getLagosDateString, getLagosTomorrowDateString } from '@/lib/timezone';
 import { roleHasPermission } from '@/lib/auth/permissions';
 import { AdminSnapshotData } from '@/components/admin/admin-types';
@@ -10,10 +10,12 @@ import { AdminSnapshotData } from '@/components/admin/admin-types';
 export function ReservationsModule({
   data,
   role,
+  permissions,
   onRefresh,
 }: {
   data: AdminSnapshotData;
   role: RoleSlug;
+  permissions?: PermissionCode[];
   onRefresh: () => Promise<void>;
 }) {
   const [search, setSearch] = useState('');
@@ -33,8 +35,8 @@ export function ReservationsModule({
   const [paymentMethod, setPaymentMethod] = useState<'pos' | 'bank_transfer' | 'online_paystack'>('pos');
   const [markPaidImmediately, setMarkPaidImmediately] = useState(true);
 
-  const canManage = roleHasPermission(role, 'reservations:manage');
-  const canOverride = roleHasPermission(role, 'reservations:cancel_override');
+  const canManage = roleHasPermission(role, 'reservations:manage', permissions);
+  const canOverride = roleHasPermission(role, 'reservations:cancel_override', permissions);
 
   const filtered = data.reservations.filter((r) => {
     const guest = data.guests.find((g) => g.id === r.primary_guest_id);

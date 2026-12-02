@@ -1,7 +1,11 @@
 import type { Metadata } from 'next';
 import { AdminAuthGate } from '@/components/admin/AdminAuthGate';
 import { AdminSnapshotData } from '@/components/admin/admin-types';
-import { getCurrentStaffSession, hasOwnerAccount } from '@/lib/auth/session';
+import {
+  getCurrentStaffSession,
+  hasOwnerAccount,
+  scopeAdminSnapshotForSession,
+} from '@/lib/auth/session';
 import { HotelDataService } from '@/lib/services/hotel-data-service';
 
 export const dynamic = 'force-dynamic';
@@ -24,17 +28,14 @@ export default async function AdminPage() {
       HotelDataService.getStaffUsers(),
     ]);
     const sanitizedStaff = staff.map(({ password_hash: _ph, ...rest }) => rest);
-    initialSnapshot = {
+    initialSnapshot = scopeAdminSnapshotForSession(session, {
       ...snapshot,
       staff: sanitizedStaff,
-    };
+    });
   }
 
   const storageMode = HotelDataService.getStorageMode();
   const isDevelopmentMode = HotelDataService.isDevelopmentMockMode();
-  const devPreviewStaff = isDevelopmentMode
-    ? HotelDataService.getDevPreviewStaffAccounts()
-    : [];
 
   return (
     <AdminAuthGate
@@ -43,7 +44,6 @@ export default async function AdminPage() {
       initialStorageMode={storageMode}
       initialSnapshot={initialSnapshot}
       isDevelopmentMode={isDevelopmentMode}
-      devPreviewStaff={devPreviewStaff}
     />
   );
 }

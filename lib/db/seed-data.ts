@@ -1,4 +1,3 @@
-import crypto from 'crypto';
 import {
   AuditLog,
   CancellationRecord,
@@ -15,7 +14,6 @@ import {
   PhysicalRoom,
   RefundRecord,
   Reservation,
-  RoleSlug,
   RoomCategory,
   StaffUser,
 } from '@/lib/types';
@@ -33,12 +31,6 @@ function lagosDateOffset(offsetDays: number): string {
   const now = new Date();
   const shifted = new Date(now.getTime() + offsetDays * 24 * 60 * 60 * 1000);
   return getLagosDateString(shifted);
-}
-
-function hashSeedPassword(password: string): string {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
-  return `${salt}:${derived}`;
 }
 
 export const INITIAL_ROOM_CATEGORIES: RoomCategory[] = [
@@ -512,64 +504,6 @@ export const INITIAL_MEDIA_ASSETS: MediaAsset[] = [
   },
 ];
 
-export interface DevPreviewStaffCard {
-  staffId: string;
-  email: string;
-  fullName: string;
-  role: RoleSlug;
-  roleName: string;
-  department: string;
-  summary: string;
-}
-
-export const DEV_PREVIEW_STAFF: DevPreviewStaffCard[] = [
-  {
-    staffId: 'staff-owner-1',
-    email: 'owner@charleeshotel.com',
-    fullName: 'Chief Charles Okafor',
-    role: 'owner',
-    roleName: 'Hotel Owner',
-    department: 'Executive',
-    summary: 'Full access across all 17 HMS modules, cancellation reviews, live chat & settings.',
-  },
-  {
-    staffId: 'staff-manager-1',
-    email: 'manager@charleeshotel.com',
-    fullName: 'Efe Ejiro',
-    role: 'manager',
-    roleName: 'General Manager',
-    department: 'Operations',
-    summary: 'Reservations, rates, cancellation approvals, refund reviews, live chat & reports.',
-  },
-  {
-    staffId: 'staff-reception-1',
-    email: 'frontdesk@charleeshotel.com',
-    fullName: 'Oghenekevwe Rita',
-    role: 'receptionist',
-    roleName: 'Front Desk Receptionist',
-    department: 'Front Desk',
-    summary: 'Walk-in bookings, check-in/out, room availability & guest live chat.',
-  },
-  {
-    staffId: 'staff-accountant-1',
-    email: 'accounts@charleeshotel.com',
-    fullName: 'Tunde Balogun',
-    role: 'accountant',
-    roleName: 'Hotel Accountant',
-    department: 'Finance',
-    summary: 'Bank transfer verification, Paystack transaction oversight & refund settlement.',
-  },
-  {
-    staffId: 'staff-housekeeping-1',
-    email: 'housekeeping@charleeshotel.com',
-    fullName: 'Blessing Erhijakpor',
-    role: 'housekeeping',
-    roleName: 'Head Housekeeper',
-    department: 'Housekeeping',
-    summary: 'Turnover queues, room cleanliness inspections & maintenance reporting.',
-  },
-];
-
 export interface SampleBookingPreview {
   bookingReference: string;
   guestEmail: string;
@@ -621,22 +555,8 @@ export function buildMockOperationalState(): {
   const thirtyMinsAgo = new Date(now.getTime() - 30 * 60 * 1000).toISOString();
   const twoHoursAgo = new Date(now.getTime() - 2 * 60 * 60 * 1000).toISOString();
   const yesterdayIso = new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString();
-  const devPasswordHash = hashSeedPassword('CharleesDev2026!');
 
   const staff_users: StaffUser[] = [
-    {
-      id: 'staff-owner-1',
-      user_id: 'user-owner-1',
-      email: 'owner@charleeshotel.com',
-      full_name: 'Chief Charles Okafor',
-      phone: '+234 803 000 0101',
-      role_slug: 'owner',
-      role_name: 'Hotel Owner',
-      department: 'Executive',
-      employment_status: 'active',
-      password_hash: devPasswordHash,
-      created_at: '2026-01-10T08:00:00.000Z',
-    },
     {
       id: 'staff-admin-1',
       user_id: 'user-admin-1',
@@ -644,10 +564,10 @@ export function buildMockOperationalState(): {
       full_name: 'Ngozi Ibeh',
       phone: '+234 803 000 0102',
       role_slug: 'administrator',
-      role_name: 'System Administrator',
+      role_name: 'Administrator',
       department: 'Administration',
-      employment_status: 'active',
-      password_hash: devPasswordHash,
+      employment_status: 'inactive',
+      password_hash: null,
       created_at: '2026-01-12T08:00:00.000Z',
     },
     {
@@ -657,10 +577,10 @@ export function buildMockOperationalState(): {
       full_name: 'Efe Ejiro',
       phone: '+234 803 000 0103',
       role_slug: 'manager',
-      role_name: 'General Manager',
+      role_name: 'Manager',
       department: 'Operations',
-      employment_status: 'active',
-      password_hash: devPasswordHash,
+      employment_status: 'inactive',
+      password_hash: null,
       created_at: '2026-01-15T08:00:00.000Z',
     },
     {
@@ -670,10 +590,10 @@ export function buildMockOperationalState(): {
       full_name: 'Oghenekevwe Rita',
       phone: '+234 803 000 0104',
       role_slug: 'receptionist',
-      role_name: 'Front Desk Receptionist',
+      role_name: 'Receptionist',
       department: 'Front Desk',
-      employment_status: 'active',
-      password_hash: devPasswordHash,
+      employment_status: 'inactive',
+      password_hash: null,
       created_at: '2026-02-01T08:00:00.000Z',
     },
     {
@@ -683,10 +603,10 @@ export function buildMockOperationalState(): {
       full_name: 'Tunde Balogun',
       phone: '+234 803 000 0105',
       role_slug: 'accountant',
-      role_name: 'Hotel Accountant',
+      role_name: 'Accountant',
       department: 'Finance',
-      employment_status: 'active',
-      password_hash: devPasswordHash,
+      employment_status: 'inactive',
+      password_hash: null,
       created_at: '2026-02-05T08:00:00.000Z',
     },
     {
@@ -696,10 +616,10 @@ export function buildMockOperationalState(): {
       full_name: 'Blessing Erhijakpor',
       phone: '+234 803 000 0106',
       role_slug: 'housekeeping',
-      role_name: 'Head Housekeeper',
+      role_name: 'Housekeeping',
       department: 'Housekeeping',
-      employment_status: 'active',
-      password_hash: devPasswordHash,
+      employment_status: 'inactive',
+      password_hash: null,
       created_at: '2026-02-10T08:00:00.000Z',
     },
   ];

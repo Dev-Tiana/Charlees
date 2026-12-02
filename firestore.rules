@@ -8,7 +8,7 @@ service cloud.firestore {
     }
 
     // ------------------------------------------------------------------------
-    // Primitive Helpers (Phase 3)
+    // Primitive & RBAC Helpers (Zero hardcoded emails, UID-keyed staff_users)
     // ------------------------------------------------------------------------
     function isValidId(id) {
       return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
@@ -26,24 +26,55 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
-    }
-
-    // Bootstrapped owner from runtime — zero DB reads, requires email_verified == true
-    function isBootstrappedOwner() {
-      return isVerifiedUser() && request.auth.token.email in ['t42631074@gmail.com', 'eviokpako.c@gmail.com'];
-    }
-
-    function isAdmin() {
-      return isBootstrappedOwner() || (
-        isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+    // Google Sign-In requires verified email; Email/Password staff created by Owner
+    // are authorized via UID-keyed /staff_users/{uid} and active employment_status.
+    function hasTrustedAuthChannel() {
+      return isSignedIn() && (
+        request.auth.token.firebase.sign_in_provider != 'google.com' ||
+        request.auth.token.email_verified == true
       );
     }
 
-    function isStaff() {
-      return isAdmin() || (
-        isVerifiedUser() && exists(/databases/$(database)/documents/staff_users/$(request.auth.uid))
+    function isVerifiedGuestUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function staffExists() {
+      return hasTrustedAuthChannel()
+        && exists(/databases/$(database)/documents/staff_users/$(request.auth.uid));
+    }
+
+    function staffRecord() {
+      return get(/databases/$(database)/documents/staff_users/$(request.auth.uid)).data;
+    }
+
+    function isActiveStaff() {
+      return staffExists() && staffRecord().employment_status == 'active';
+    }
+
+    function isOwner() {
+      return isActiveStaff() && staffRecord().role_slug == 'owner';
+    }
+
+    function isAdmin() {
+      return isActiveStaff() && staffRecord().role_slug in ['owner', 'administrator'];
+    }
+
+    function hasStaffPermission(perm) {
+      return isActiveStaff() && (
+        staffRecord().role_slug == 'owner' ||
+        (
+          'permissions' in staffRecord() &&
+          staffRecord().permissions is list &&
+          perm in staffRecord().permissions
+        ) ||
+        (
+          (!('permissions' in staffRecord()) || !(staffRecord().permissions is list)) &&
+          (
+            (staffRecord().role_slug == 'administrator' && perm != 'staff:manage') ||
+            (staffRecord().role_slug == 'manager' && !(perm in ['staff:manage', 'settings:manage']))
+          )
+        )
       );
     }
 
@@ -62,7 +93,7 @@ service cloud.firestore {
     }
 
     // ------------------------------------------------------------------------
-    // Validation Blueprints (Phase 4)
+    // Validation Blueprints
     // ------------------------------------------------------------------------
     function isValidRoomCategory(data) {
       return data.keys().hasAll(['id', 'slug', 'name', 'nightly_rate_ngn', 'short_description', 'editorial_description', 'verified_amenities', 'is_active', 'sort_order'])
@@ -325,10 +356,12 @@ service cloud.firestore {
     }
 
     function isValidStaffUser(data) {
-      return data.keys().hasAll(['id', 'user_id', 'email', 'full_name', 'role_slug', 'role_name', 'department', 'employment_status', 'created_at'])
-        && data.keys().hasOnly(['id', 'user_id', 'email', 'full_name', 'phone', 'role_slug', 'role_name', 'department', 'employment_status', 'created_at'])
+      return data.keys().hasAll(['id', 'user_id', 'uid', 'email', 'full_name', 'role_slug', 'role_name', 'department', 'employment_status', 'permissions', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['id', 'user_id', 'uid', 'email', 'full_name', 'phone', 'role_slug', 'role_name', 'department', 'employment_status', 'permissions', 'created_at', 'updated_at'])
         && isValidId(data.id)
         && isNonEmptyString(data.user_id, 128)
+        && isNonEmptyString(data.uid, 128)
+        && data.uid == data.id
         && isNonEmptyString(data.email, 254)
         && isNonEmptyString(data.full_name, 150)
         && (!('phone' in data) || isNullableString(data.phone, 50))
@@ -336,7 +369,17 @@ service cloud.firestore {
         && isNonEmptyString(data.role_name, 100)
         && isNonEmptyString(data.department, 100)
         && data.employment_status in ['active', 'suspended', 'inactive']
-        && isNonEmptyString(data.created_at, 64);
+        && data.permissions is list && data.permissions.size() <= 30
+        && isNonEmptyString(data.created_at, 64)
+        && isNonEmptyString(data.updated_at, 64);
+    }
+
+    function isValidSystemBootstrap(data) {
+      return data.keys().hasAll(['owner_initialized', 'owner_uid', 'initialized_at'])
+        && data.keys().hasOnly(['owner_initialized', 'owner_uid', 'initialized_at'])
+        && data.owner_initialized is bool
+        && isNonEmptyString(data.owner_uid, 128)
+        && isNonEmptyString(data.initialized_at, 64);
     }
 
     function isValidAdminMarker(data) {
@@ -437,41 +480,59 @@ service cloud.firestore {
     }
 
     // ------------------------------------------------------------------------
+    // Atomic One-Time Initial Owner Bootstrap Lock
+    // ------------------------------------------------------------------------
+    match /system_meta/{metaId} {
+      allow get: if metaId == 'auth_bootstrap';
+      allow list: if false;
+      allow create: if metaId == 'auth_bootstrap'
+        && isSignedIn()
+        && !exists(/databases/$(database)/documents/system_meta/auth_bootstrap)
+        && isValidSystemBootstrap(incoming())
+        && incoming().owner_initialized == true
+        && incoming().owner_uid == request.auth.uid
+        && existsAfter(/databases/$(database)/documents/staff_users/$(request.auth.uid))
+        && getAfter(/databases/$(database)/documents/staff_users/$(request.auth.uid)).data.role_slug == 'owner'
+        && getAfter(/databases/$(database)/documents/staff_users/$(request.auth.uid)).data.employment_status == 'active';
+      allow update, delete: if false;
+    }
+
+    // ------------------------------------------------------------------------
     // Public Non-PII Catalog & Published Media Collections
     // ------------------------------------------------------------------------
     match /room_categories/{categoryId} {
-      allow get: if isValidId(categoryId) && (existing().is_active == true || isStaff());
-      allow list: if existing().is_active == true || isBootstrappedOwner();
-      allow create: if isVerifiedUser() && isValidId(categoryId) && isValidRoomCategory(incoming()) && isStaff();
-      allow update: if isVerifiedUser() && isValidId(categoryId) && isValidRoomCategory(incoming()) && isStaff()
+      allow get: if isValidId(categoryId) && (existing().is_active == true || isActiveStaff());
+      allow list: if existing().is_active == true || isActiveStaff();
+      allow create: if isValidId(categoryId) && isValidRoomCategory(incoming()) && (hasStaffPermission('rates:manage') || hasStaffPermission('rooms:manage'));
+      allow update: if isValidId(categoryId) && isValidRoomCategory(incoming()) && (hasStaffPermission('rates:manage') || hasStaffPermission('rooms:manage'))
         && incoming().id == existing().id
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'name', 'slug', 'nightly_rate_ngn', 'short_description', 'editorial_description',
           'verified_amenities', 'max_guests_note', 'bed_configuration_note', 'dimensions_note',
           'is_active', 'sort_order'
         ]);
-      allow delete: if isVerifiedUser() && isValidId(categoryId) && isAdmin();
+      allow delete: if isValidId(categoryId) && isAdmin();
     }
 
     match /physical_rooms/{roomId} {
-      allow get: if isValidId(roomId) && (existing().is_active == true || isStaff());
-      allow list: if existing().is_active == true || isBootstrappedOwner();
-      allow create: if isVerifiedUser() && isValidId(roomId) && isValidPhysicalRoom(incoming()) && isStaff()
+      allow get: if isValidId(roomId) && (existing().is_active == true || isActiveStaff());
+      allow list: if existing().is_active == true || isActiveStaff();
+      allow create: if isValidId(roomId) && isValidPhysicalRoom(incoming()) && hasStaffPermission('rooms:manage')
         && exists(/databases/$(database)/documents/room_categories/$(incoming().category_id));
-      allow update: if isVerifiedUser() && isValidId(roomId) && isValidPhysicalRoom(incoming()) && isStaff()
+      allow update: if isValidId(roomId) && isValidPhysicalRoom(incoming()) && (hasStaffPermission('rooms:manage') || hasStaffPermission('housekeeping:manage'))
         && incoming().id == existing().id
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'category_id', 'room_number', 'floor_label', 'operational_status',
           'housekeeping_status', 'notes', 'is_active', 'updated_at'
         ]);
-      allow delete: if isVerifiedUser() && isValidId(roomId) && isAdmin();
+      allow delete: if isValidId(roomId) && isAdmin();
     }
 
     match /media_assets/{mediaId} {
-      allow get: if isValidId(mediaId) && (existing().is_published == true || isStaff());
-      allow list: if existing().is_published == true || isBootstrappedOwner();
-      allow create: if isVerifiedUser() && isValidId(mediaId) && isValidMediaAsset(incoming()) && isStaff();
-      allow update: if isVerifiedUser() && isValidId(mediaId) && isValidMediaAsset(incoming()) && isStaff()
+      allow get: if isValidId(mediaId) && (existing().is_published == true || isActiveStaff());
+      allow list: if existing().is_published == true || hasStaffPermission('media:manage');
+      allow create: if isValidId(mediaId) && isValidMediaAsset(incoming()) && hasStaffPermission('media:manage');
+      allow update: if isValidId(mediaId) && isValidMediaAsset(incoming()) && hasStaffPermission('media:manage')
         && incoming().id == existing().id
         && incoming().created_at == existing().created_at
         && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -479,26 +540,26 @@ service cloud.firestore {
           'public_url', 'poster_url', 'object_position', 'drive_file_id',
           'sort_order', 'is_published'
         ]);
-      allow delete: if isVerifiedUser() && isValidId(mediaId) && isStaff();
+      allow delete: if isValidId(mediaId) && hasStaffPermission('media:manage');
     }
 
     match /facilities/{facilityId} {
       allow get: if isValidId(facilityId);
       allow list: if existing().slug is string;
-      allow create: if isVerifiedUser() && isValidId(facilityId) && isValidFacility(incoming()) && isStaff();
-      allow update: if isVerifiedUser() && isValidId(facilityId) && isValidFacility(incoming()) && isStaff()
+      allow create: if isValidId(facilityId) && isValidFacility(incoming()) && hasStaffPermission('settings:manage');
+      allow update: if isValidId(facilityId) && isValidFacility(incoming()) && hasStaffPermission('settings:manage')
         && incoming().id == existing().id
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'name', 'eyebrow', 'summary', 'operating_hours', 'access_note', 'capacity_note', 'highlights'
         ]);
-      allow delete: if isVerifiedUser() && isValidId(facilityId) && isAdmin();
+      allow delete: if isValidId(facilityId) && isAdmin();
     }
 
     match /hotel_settings/{settingId} {
       allow get: if isValidId(settingId);
-      allow list: if existing().hotel_profile is map || isBootstrappedOwner();
-      allow create: if isVerifiedUser() && isValidId(settingId) && isValidHotelSettings(incoming()) && isAdmin();
-      allow update: if isVerifiedUser() && isValidId(settingId) && isValidHotelSettings(incoming()) && isAdmin()
+      allow list: if existing().hotel_profile is map || hasStaffPermission('settings:manage');
+      allow create: if isValidId(settingId) && isValidHotelSettings(incoming()) && hasStaffPermission('settings:manage');
+      allow update: if isValidId(settingId) && isValidHotelSettings(incoming()) && hasStaffPermission('settings:manage')
         && incoming().diff(existing()).affectedKeys().hasOnly(['hotel_profile', 'cancellation_policy', 'analytics']);
       allow delete: if false;
     }
@@ -507,95 +568,96 @@ service cloud.firestore {
     // Private PII & Operational Collections
     // ------------------------------------------------------------------------
     match /guests/{guestId} {
-      allow get: if isVerifiedUser() && isValidId(guestId) && (isStaff() || existing().owner_uid == request.auth.uid);
-      allow list: if isBootstrappedOwner() || (isVerifiedUser() && existing().owner_uid == request.auth.uid);
-      allow create: if isVerifiedUser() && isValidId(guestId) && isValidGuest(incoming())
-        && (isStaff() || incoming().owner_uid == request.auth.uid);
-      allow update: if isVerifiedUser() && isValidId(guestId) && isValidGuest(incoming())
+      allow get: if isValidId(guestId) && (hasStaffPermission('reservations:view') || (isVerifiedGuestUser() && existing().owner_uid == request.auth.uid));
+      allow list: if hasStaffPermission('reservations:view') || (isVerifiedGuestUser() && existing().owner_uid == request.auth.uid);
+      allow create: if isValidId(guestId) && isValidGuest(incoming())
+        && (hasStaffPermission('reservations:manage') || (isVerifiedGuestUser() && incoming().owner_uid == request.auth.uid));
+      allow update: if isValidId(guestId) && isValidGuest(incoming())
         && incoming().id == existing().id
         && incoming().created_at == existing().created_at
         && (
-          isStaff() ||
-          (existing().owner_uid == request.auth.uid && incoming().owner_uid == existing().owner_uid)
+          hasStaffPermission('reservations:manage') ||
+          (isVerifiedGuestUser() && existing().owner_uid == request.auth.uid && incoming().owner_uid == existing().owner_uid)
         )
         && incoming().diff(existing()).affectedKeys().hasOnly(['full_name', 'email', 'phone', 'address', 'nationality', 'notes']);
-      allow delete: if isVerifiedUser() && isValidId(guestId) && isAdmin();
+      allow delete: if isValidId(guestId) && isAdmin();
     }
 
     match /reservations/{reservationId} {
-      allow get: if isVerifiedUser() && isValidId(reservationId) && (isStaff() || existing().owner_uid == request.auth.uid);
-      allow list: if isBootstrappedOwner() || (isVerifiedUser() && existing().owner_uid == request.auth.uid);
-      allow create: if isVerifiedUser() && isValidId(reservationId) && isValidReservation(incoming())
+      allow get: if isValidId(reservationId) && (hasStaffPermission('reservations:view') || (isVerifiedGuestUser() && existing().owner_uid == request.auth.uid));
+      allow list: if hasStaffPermission('reservations:view') || (isVerifiedGuestUser() && existing().owner_uid == request.auth.uid);
+      allow create: if isValidId(reservationId) && isValidReservation(incoming())
         && exists(/databases/$(database)/documents/room_categories/$(incoming().category_id))
-        && (isStaff() || incoming().owner_uid == request.auth.uid);
-      allow update: if isVerifiedUser() && isValidId(reservationId) && isValidReservation(incoming())
+        && (hasStaffPermission('reservations:manage') || (isVerifiedGuestUser() && incoming().owner_uid == request.auth.uid));
+      allow update: if isValidId(reservationId) && isValidReservation(incoming())
         && incoming().id == existing().id
         && incoming().booking_reference == existing().booking_reference
         && incoming().created_at == existing().created_at
         && (
           isAdmin() ||
-          (isStaff() && existing().status != 'checked_out' && existing().status != 'cancelled' &&
+          (hasStaffPermission('reservations:manage') && existing().status != 'checked_out' && existing().status != 'cancelled' &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'physical_room_id', 'status', 'payment_status', 'special_requests', 'updated_at'
             ])
           ) ||
-          (existing().owner_uid == request.auth.uid
+          (isVerifiedGuestUser()
+            && existing().owner_uid == request.auth.uid
             && existing().status in ['pending_payment', 'confirmed']
             && incoming().status == 'cancellation_requested'
             && incoming().owner_uid == existing().owner_uid
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updated_at'])
           )
         );
-      allow delete: if isVerifiedUser() && isValidId(reservationId) && isAdmin();
+      allow delete: if isValidId(reservationId) && isAdmin();
     }
 
     match /payments/{paymentId} {
-      allow get: if isVerifiedUser() && isValidId(paymentId) && (isStaff() || existing().owner_uid == request.auth.uid);
-      allow list: if isBootstrappedOwner() || (isVerifiedUser() && existing().owner_uid == request.auth.uid);
-      allow create: if isVerifiedUser() && isValidId(paymentId) && isValidPaymentRecord(incoming())
+      allow get: if isValidId(paymentId) && (hasStaffPermission('payments:view') || (isVerifiedGuestUser() && existing().owner_uid == request.auth.uid));
+      allow list: if hasStaffPermission('payments:view') || (isVerifiedGuestUser() && existing().owner_uid == request.auth.uid);
+      allow create: if isValidId(paymentId) && isValidPaymentRecord(incoming())
         && exists(/databases/$(database)/documents/reservations/$(incoming().reservation_id))
-        && (isStaff() || incoming().owner_uid == request.auth.uid);
-      allow update: if isVerifiedUser() && isValidId(paymentId) && isValidPaymentRecord(incoming())
+        && (hasStaffPermission('reservations:manage') || hasStaffPermission('payments:verify') || (isVerifiedGuestUser() && incoming().owner_uid == request.auth.uid));
+      allow update: if isValidId(paymentId) && isValidPaymentRecord(incoming())
         && incoming().id == existing().id
         && incoming().reservation_id == existing().reservation_id
         && incoming().created_at == existing().created_at
         && (
           isAdmin() ||
-          (isStaff() && existing().status != 'refunded' &&
+          (hasStaffPermission('payments:verify') && existing().status != 'refunded' &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'provider_reference', 'bank_transfer_sender', 'bank_transfer_reference',
               'verified_by_staff_id', 'verified_at', 'notes', 'updated_at'
             ])
           )
         );
-      allow delete: if isVerifiedUser() && isValidId(paymentId) && isAdmin();
+      allow delete: if isValidId(paymentId) && isAdmin();
     }
 
     match /cancellations/{cancellationId} {
-      allow get: if isVerifiedUser() && isValidId(cancellationId) && isStaff();
-      allow list: if isBootstrappedOwner();
-      allow create: if isVerifiedUser() && isValidId(cancellationId) && isValidCancellationRecord(incoming())
+      allow get: if isValidId(cancellationId) && hasStaffPermission('cancellations:view');
+      allow list: if hasStaffPermission('cancellations:view');
+      allow create: if isValidId(cancellationId) && isValidCancellationRecord(incoming())
         && exists(/databases/$(database)/documents/reservations/$(incoming().reservation_id))
-        && isStaff();
-      allow update: if isVerifiedUser() && isValidId(cancellationId) && isValidCancellationRecord(incoming())
-        && isStaff()
+        && (hasStaffPermission('cancellations:review') || hasStaffPermission('reservations:manage'));
+      allow update: if isValidId(cancellationId) && isValidCancellationRecord(incoming())
+        && hasStaffPermission('cancellations:review')
         && incoming().id == existing().id
         && incoming().reservation_id == existing().reservation_id
         && (isAdmin() || existing().status == 'requested')
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'status', 'decision_reason', 'reviewed_by_staff_id', 'reviewed_at', 'is_exception_override'
         ]);
-      allow delete: if isVerifiedUser() && isValidId(cancellationId) && isAdmin();
+      allow delete: if isValidId(cancellationId) && isAdmin();
     }
 
     match /refunds/{refundId} {
-      allow get: if isVerifiedUser() && isValidId(refundId) && isStaff();
-      allow list: if isBootstrappedOwner();
-      allow create: if isVerifiedUser() && isValidId(refundId) && isValidRefundRecord(incoming())
+      allow get: if isValidId(refundId) && hasStaffPermission('refunds:view');
+      allow list: if hasStaffPermission('refunds:view');
+      allow create: if isValidId(refundId) && isValidRefundRecord(incoming())
         && exists(/databases/$(database)/documents/reservations/$(incoming().reservation_id))
-        && isStaff();
-      allow update: if isVerifiedUser() && isValidId(refundId) && isValidRefundRecord(incoming())
-        && isStaff()
+        && hasStaffPermission('refunds:approve');
+      allow update: if isValidId(refundId) && isValidRefundRecord(incoming())
+        && (hasStaffPermission('refunds:approve') || hasStaffPermission('refunds:process'))
         && incoming().id == existing().id
         && incoming().reservation_id == existing().reservation_id
         && (isAdmin() || existing().request_status != 'completed')
@@ -603,105 +665,136 @@ service cloud.firestore {
           'request_status', 'provider_refund_reference', 'failure_reason',
           'approved_by_staff_id', 'processed_by_staff_id', 'refund_date', 'completed_at', 'notes'
         ]);
-      allow delete: if isVerifiedUser() && isValidId(refundId) && isAdmin();
+      allow delete: if isValidId(refundId) && isAdmin();
     }
 
     match /housekeeping_tasks/{taskId} {
-      allow get: if isVerifiedUser() && isValidId(taskId) && isStaff();
-      allow list: if isBootstrappedOwner();
-      allow create: if isVerifiedUser() && isValidId(taskId) && isValidHousekeepingTask(incoming()) && isStaff();
-      allow update: if isVerifiedUser() && isValidId(taskId) && isValidHousekeepingTask(incoming()) && isStaff()
+      allow get: if isValidId(taskId) && hasStaffPermission('housekeeping:view');
+      allow list: if hasStaffPermission('housekeeping:view');
+      allow create: if isValidId(taskId) && isValidHousekeepingTask(incoming()) && hasStaffPermission('housekeeping:manage');
+      allow update: if isValidId(taskId) && isValidHousekeepingTask(incoming()) && hasStaffPermission('housekeeping:manage')
         && incoming().id == existing().id
         && incoming().created_at == existing().created_at
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'assigned_staff_id', 'notes', 'completed_at', 'inspected_at']);
-      allow delete: if isVerifiedUser() && isValidId(taskId) && isAdmin();
+      allow delete: if isValidId(taskId) && isAdmin();
     }
 
     match /maintenance_issues/{issueId} {
-      allow get: if isVerifiedUser() && isValidId(issueId) && isStaff();
-      allow list: if isBootstrappedOwner();
-      allow create: if isVerifiedUser() && isValidId(issueId) && isValidMaintenanceIssue(incoming()) && isStaff();
-      allow update: if isVerifiedUser() && isValidId(issueId) && isValidMaintenanceIssue(incoming()) && isStaff()
+      allow get: if isValidId(issueId) && hasStaffPermission('maintenance:view');
+      allow list: if hasStaffPermission('maintenance:view');
+      allow create: if isValidId(issueId) && isValidMaintenanceIssue(incoming()) && hasStaffPermission('maintenance:manage');
+      allow update: if isValidId(issueId) && isValidMaintenanceIssue(incoming()) && hasStaffPermission('maintenance:manage')
         && incoming().id == existing().id
         && incoming().created_at == existing().created_at
         && (isAdmin() || existing().status != 'resolved')
         && incoming().diff(existing()).affectedKeys().hasOnly(['priority', 'blocks_room', 'status', 'assigned_staff_id', 'resolution_notes', 'resolved_at']);
-      allow delete: if isVerifiedUser() && isValidId(issueId) && isAdmin();
+      allow delete: if isValidId(issueId) && isAdmin();
     }
 
     match /notifications/{notificationId} {
-      allow get: if isVerifiedUser() && isValidId(notificationId) && isStaff();
-      allow list: if isBootstrappedOwner();
-      allow create: if isVerifiedUser() && isValidId(notificationId) && isValidNotification(incoming()) && isStaff();
-      allow update: if isVerifiedUser() && isValidId(notificationId) && isValidNotification(incoming()) && isStaff()
+      allow get: if isValidId(notificationId) && isActiveStaff();
+      allow list: if isActiveStaff();
+      allow create: if isValidId(notificationId) && isValidNotification(incoming()) && isActiveStaff();
+      allow update: if isValidId(notificationId) && isValidNotification(incoming()) && isActiveStaff()
         && incoming().id == existing().id
         && incoming().created_at == existing().created_at
         && incoming().diff(existing()).affectedKeys().hasOnly(['is_read', 'delivery_status']);
-      allow delete: if isVerifiedUser() && isValidId(notificationId) && isAdmin();
+      allow delete: if isValidId(notificationId) && isAdmin();
     }
 
     // Append-only Audit Logs
     match /audit_logs/{logId} {
-      allow get: if isVerifiedUser() && isValidId(logId) && isStaff();
-      allow list: if isBootstrappedOwner();
-      allow create: if isVerifiedUser() && isValidId(logId) && isValidAuditLog(incoming()) && isStaff();
+      allow get: if isValidId(logId) && hasStaffPermission('audit:view');
+      allow list: if hasStaffPermission('audit:view');
+      allow create: if isValidId(logId) && isValidAuditLog(incoming()) && isActiveStaff();
       allow update, delete: if false;
     }
 
-    // Staff & Admin RBAC (Zero self-assigned role escalation)
+    // Authoritative Staff Identity & RBAC (Strictly Owner-only management + atomic one-time Owner bootstrap)
     match /staff_users/{staffId} {
-      allow get: if isVerifiedUser() && isValidId(staffId) && (isStaff() || request.auth.uid == staffId);
-      allow list: if isBootstrappedOwner();
-      allow create: if isVerifiedUser() && isValidId(staffId) && isValidStaffUser(incoming()) && isAdmin();
-      allow update: if isVerifiedUser() && isValidId(staffId) && isValidStaffUser(incoming()) && isAdmin()
+      allow get: if hasTrustedAuthChannel() && isValidId(staffId) && (request.auth.uid == staffId || isOwner());
+      allow list: if isOwner();
+      allow create: if hasTrustedAuthChannel() && isValidId(staffId) && isValidStaffUser(incoming()) && (
+        (
+          !exists(/databases/$(database)/documents/system_meta/auth_bootstrap)
+          && existsAfter(/databases/$(database)/documents/system_meta/auth_bootstrap)
+          && getAfter(/databases/$(database)/documents/system_meta/auth_bootstrap).data.owner_uid == request.auth.uid
+          && staffId == request.auth.uid
+          && incoming().uid == request.auth.uid
+          && incoming().role_slug == 'owner'
+          && incoming().employment_status == 'active'
+        ) || (
+          isOwner()
+          && incoming().role_slug != 'owner'
+          && !('staff:manage' in incoming().permissions)
+        )
+      );
+      allow update: if isOwner() && isValidId(staffId) && isValidStaffUser(incoming())
         && incoming().id == existing().id
+        && incoming().uid == existing().uid
+        && incoming().user_id == existing().user_id
         && incoming().created_at == existing().created_at
+        && (existing().role_slug != 'owner' || (incoming().role_slug == 'owner' && incoming().employment_status == 'active'))
+        && (existing().role_slug == 'owner' || (incoming().role_slug != 'owner' && !('staff:manage' in incoming().permissions)))
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'user_id', 'email', 'full_name', 'phone', 'role_slug', 'role_name', 'department', 'employment_status'
+          'email', 'full_name', 'phone', 'role_slug', 'role_name', 'department', 'employment_status', 'permissions', 'updated_at'
         ]);
-      allow delete: if isVerifiedUser() && isValidId(staffId) && isAdmin();
+      allow delete: if isOwner() && isValidId(staffId) && existing().role_slug != 'owner';
     }
 
     match /admins/{adminUid} {
-      allow get: if isVerifiedUser() && isValidId(adminUid) && (isAdmin() || request.auth.uid == adminUid);
-      allow list: if isBootstrappedOwner();
-      allow create, update, delete: if isVerifiedUser() && isValidId(adminUid) && isBootstrappedOwner()
-        && (request.method == 'delete' || isValidAdminMarker(incoming()));
+      allow get: if hasTrustedAuthChannel() && isValidId(adminUid) && (request.auth.uid == adminUid || isOwner());
+      allow list: if isOwner();
+      allow create: if hasTrustedAuthChannel() && isValidId(adminUid) && isValidAdminMarker(incoming()) && (
+        (
+          !exists(/databases/$(database)/documents/system_meta/auth_bootstrap)
+          && existsAfter(/databases/$(database)/documents/system_meta/auth_bootstrap)
+          && getAfter(/databases/$(database)/documents/system_meta/auth_bootstrap).data.owner_uid == request.auth.uid
+          && adminUid == request.auth.uid
+          && incoming().uid == request.auth.uid
+          && incoming().role_slug == 'owner'
+        ) || (
+          isOwner()
+          && incoming().role_slug == 'administrator'
+          && incoming().uid == adminUid
+        )
+      );
+      allow update, delete: if isOwner() && isValidId(adminUid) && adminUid != request.auth.uid;
     }
 
     match /chat_conversations/{conversationId} {
-      allow get: if isVerifiedUser() && isValidId(conversationId) && isStaff();
-      allow list: if isBootstrappedOwner();
-      allow create: if isVerifiedUser() && isValidId(conversationId) && isValidChatConversation(incoming()) && isStaff();
-      allow update: if isVerifiedUser() && isValidId(conversationId) && isValidChatConversation(incoming()) && isStaff()
+      allow get: if isValidId(conversationId) && hasStaffPermission('chat:view');
+      allow list: if hasStaffPermission('chat:view');
+      allow create: if isValidId(conversationId) && isValidChatConversation(incoming()) && hasStaffPermission('chat:reply');
+      allow update: if isValidId(conversationId) && isValidChatConversation(incoming()) && hasStaffPermission('chat:reply')
         && incoming().id == existing().id
         && incoming().created_at == existing().created_at
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'status', 'unread_staff_count', 'unread_guest_count', 'last_message_at'
         ]);
-      allow delete: if isVerifiedUser() && isValidId(conversationId) && isAdmin();
+      allow delete: if isValidId(conversationId) && isAdmin();
     }
 
     match /chat_messages/{messageId} {
-      allow get: if isVerifiedUser() && isValidId(messageId) && isStaff();
-      allow list: if isBootstrappedOwner();
-      allow create: if isVerifiedUser() && isValidId(messageId) && isValidChatMessage(incoming())
+      allow get: if isValidId(messageId) && hasStaffPermission('chat:view');
+      allow list: if hasStaffPermission('chat:view');
+      allow create: if isValidId(messageId) && isValidChatMessage(incoming())
         && exists(/databases/$(database)/documents/chat_conversations/$(incoming().conversation_id))
-        && isStaff();
+        && hasStaffPermission('chat:reply');
       allow update, delete: if false;
     }
 
     match /contact_inquiries/{inquiryId} {
-      allow get: if isVerifiedUser() && isValidId(inquiryId) && isStaff();
-      allow list: if isBootstrappedOwner();
-      allow create: if isVerifiedUser() && isValidId(inquiryId) && isValidContactInquiry(incoming()) && isStaff();
+      allow get: if isValidId(inquiryId) && isActiveStaff();
+      allow list: if isActiveStaff();
+      allow create: if isValidId(inquiryId) && isValidContactInquiry(incoming()) && isActiveStaff();
       allow update, delete: if false;
     }
 
     match /analytics_events/{eventId} {
-      allow get: if isVerifiedUser() && isValidId(eventId) && isStaff();
-      allow list: if isBootstrappedOwner();
-      allow create: if isVerifiedUser() && isValidId(eventId) && isValidAnalyticsEvent(incoming()) && isStaff();
+      allow get: if isValidId(eventId) && hasStaffPermission('reports:view');
+      allow list: if hasStaffPermission('reports:view');
+      allow create: if isValidId(eventId) && isValidAnalyticsEvent(incoming()) && isActiveStaff();
       allow update, delete: if false;
     }
   }

@@ -2,71 +2,156 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import {
   buildSessionCookieHeader,
-  hashPassword,
+  clearSessionCookieHeader,
   hasOwnerAccount,
   signSessionToken,
 } from '@/lib/auth/session';
-import { createOrBootstrapStaff } from '@/lib/db/store';
+import { getPermissionsForRole } from '@/lib/auth/permissions';
+import {
+  getStaffUsers,
+  syncFirebaseStaffToOperationalStore,
+} from '@/lib/db/store';
+import {
+  fetchBootstrapMetaFromFirestore,
+  fetchStaffProfileFromFirestoreServer,
+  verifyFirebaseIdToken,
+} from '@/lib/firebase/server-auth';
 
-const bootstrapSchema = z.object({
+const preflightSchema = z.object({
+  action: z.literal('preflight'),
+  passcode: z.string().optional(),
+});
+
+const completeSchema = z.object({
+  action: z.literal('complete'),
+  idToken: z.string().min(20),
   fullName: z.string().trim().min(2).max(120),
-  email: z.string().trim().email().max(160),
-  password: z.string().min(8).max(120),
   passcode: z.string().optional(),
 });
 
 export async function POST(req: NextRequest) {
   try {
-    const ownerExists = await hasOwnerAccount();
-    if (ownerExists) {
-      return NextResponse.json(
-        { error: 'Owner account has already been configured. Please sign in.' },
-        { status: 403 }
-      );
+    const body = await req.json();
+    const requiredPasscode = process.env.ADMIN_BOOTSTRAP_PASSCODE?.trim();
+
+    if (body?.action === 'preflight') {
+      const parsed = preflightSchema.safeParse(body);
+      if (!parsed.success) {
+        return NextResponse.json({ error: 'Invalid preflight request.' }, { status: 400 });
+      }
+      const ownerExists = await hasOwnerAccount();
+      if (ownerExists) {
+        return NextResponse.json(
+          { error: 'Owner account has already been configured. Please sign in.' },
+          { status: 403 }
+        );
+      }
+      if (requiredPasscode && parsed.data.passcode !== requiredPasscode) {
+        return NextResponse.json(
+          { error: 'Setup key does not match server configuration.' },
+          { status: 403 }
+        );
+      }
+      return NextResponse.json({ ok: true });
     }
 
-    const body = await req.json();
-    const parsed = bootstrapSchema.safeParse(body);
+    const parsed = completeSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
-        { error: 'Provide your full name, valid email, and a password of at least 8 characters.' },
+        { error: 'Valid Firebase Owner session token and full name are required.' },
         { status: 400 }
       );
     }
 
-    const requiredPasscode = process.env.ADMIN_BOOTSTRAP_PASSCODE;
     if (requiredPasscode && parsed.data.passcode !== requiredPasscode) {
       return NextResponse.json(
-        { error: 'Bootstrap passcode does not match server configuration.' },
+        { error: 'Setup key does not match server configuration.' },
         { status: 403 }
       );
     }
 
-    const staff = await createOrBootstrapStaff({
-      email: parsed.data.email,
+    let identity;
+    try {
+      identity = await verifyFirebaseIdToken(parsed.data.idToken);
+    } catch {
+      const res = NextResponse.json(
+        { error: 'Invalid or expired Firebase authentication token.' },
+        { status: 401 }
+      );
+      res.headers.set('Set-Cookie', clearSessionCookieHeader());
+      return res;
+    }
+
+    const meta = await fetchBootstrapMetaFromFirestore();
+    if (!meta.ownerInitialized || meta.ownerUid !== identity.uid) {
+      return NextResponse.json(
+        {
+          error:
+            'Initial Owner lock is already held by another account or has not been finalized in Firestore.',
+        },
+        { status: 403 }
+      );
+    }
+
+    const firestoreOwner = await fetchStaffProfileFromFirestoreServer(
+      identity.uid,
+      parsed.data.idToken
+    );
+    if (
+      !firestoreOwner ||
+      firestoreOwner.role_slug !== 'owner' ||
+      firestoreOwner.employment_status !== 'active'
+    ) {
+      return NextResponse.json(
+        { error: 'Firestore Owner profile verification failed.' },
+        { status: 403 }
+      );
+    }
+
+    const existingStaff = await getStaffUsers();
+    const conflictingOwner = existingStaff.find(
+      (s) =>
+        s.role_slug === 'owner' &&
+        s.employment_status === 'active' &&
+        s.user_id !== identity.uid
+    );
+    if (conflictingOwner) {
+      return NextResponse.json(
+        { error: 'An active Owner account already exists.' },
+        { status: 403 }
+      );
+    }
+
+    const ownerPermissions = getPermissionsForRole('owner');
+    const synced = await syncFirebaseStaffToOperationalStore({
+      uid: identity.uid,
+      email: identity.email,
       fullName: parsed.data.fullName,
       roleSlug: 'owner',
       department: 'Executive Management',
-      passwordHash: hashPassword(parsed.data.password),
+      employmentStatus: 'active',
+      permissions: ownerPermissions,
+      actor: {
+        userId: identity.uid,
+        email: identity.email,
+        role: 'owner',
+      },
+      action: 'staff.owner_bootstrapped',
     });
 
-    const token = signSessionToken({
-      userId: staff.user_id,
-      staffId: staff.id,
-      email: staff.email,
-      fullName: staff.full_name,
-      role: staff.role_slug,
-    });
+    const sessionData = {
+      userId: identity.uid,
+      staffId: synced.id,
+      email: synced.email,
+      fullName: synced.full_name,
+      role: 'owner' as const,
+      permissions: ownerPermissions,
+    };
 
+    const token = signSessionToken(sessionData);
     const res = NextResponse.json({
       ok: true,
-      session: {
-        userId: staff.user_id,
-        staffId: staff.id,
-        email: staff.email,
-        fullName: staff.full_name,
-        role: staff.role_slug,
-      },
+      session: sessionData,
       token,
     });
     res.headers.set('Set-Cookie', buildSessionCookieHeader(token));

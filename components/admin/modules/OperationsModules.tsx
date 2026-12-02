@@ -15,7 +15,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { HousekeepingTask, MaintenanceIssue, MediaAsset, RoleSlug } from '@/lib/types';
+import { HousekeepingTask, MaintenanceIssue, MediaAsset, PermissionCode, RoleSlug } from '@/lib/types';
 import { roleHasPermission } from '@/lib/auth/permissions';
 import { AdminSnapshotData } from '@/components/admin/admin-types';
 import { useFirebase } from '@/components/firebase/FirebaseProvider';
@@ -45,13 +45,15 @@ import { db } from '@/lib/firebase/client';
 export function HousekeepingModule({
   data,
   role,
+  permissions,
   onRefresh,
 }: {
   data: AdminSnapshotData;
   role: RoleSlug;
+  permissions?: PermissionCode[];
   onRefresh: () => Promise<void>;
 }) {
-  const canManage = roleHasPermission(role, 'housekeeping:manage');
+  const canManage = roleHasPermission(role, 'housekeeping:manage', permissions);
   const [roomId, setRoomId] = useState(data.rooms[0]?.id || '');
   const [taskType, setTaskType] = useState<HousekeepingTask['task_type']>('daily_refresh');
   const [notes, setNotes] = useState('');
@@ -176,13 +178,15 @@ export function HousekeepingModule({
 export function MaintenanceModule({
   data,
   role,
+  permissions,
   onRefresh,
 }: {
   data: AdminSnapshotData;
   role: RoleSlug;
+  permissions?: PermissionCode[];
   onRefresh: () => Promise<void>;
 }) {
-  const canManage = roleHasPermission(role, 'maintenance:manage');
+  const canManage = roleHasPermission(role, 'maintenance:manage', permissions);
   const [physicalRoomId, setPhysicalRoomId] = useState<string>('');
   const [areaLabel, setAreaLabel] = useState('Guest Room');
   const [title, setTitle] = useState('');
@@ -394,14 +398,16 @@ async function optimizeImageForUpload(source: File): Promise<File> {
 export function MediaManagementModule({
   data,
   role,
+  permissions,
   onRefresh,
 }: {
   data: AdminSnapshotData;
   role: RoleSlug;
+  permissions?: PermissionCode[];
   onRefresh: () => Promise<void>;
 }) {
-  const canManage = roleHasPermission(role, 'media:manage');
-  const { user, isBootstrappedOwner, signInWithGoogle } = useFirebase();
+  const canManage = roleHasPermission(role, 'media:manage', permissions);
+  const { user, signInWithGoogle } = useFirebase();
 
   const [file, setFile] = useState<File | null>(null);
   const [title, setTitle] = useState('');
@@ -742,7 +748,7 @@ export function MediaManagementModule({
           xhr.send(fd);
         });
 
-        if (user && isBootstrappedOwner) {
+        if (user && canManage) {
           try {
             await setDoc(doc(db, 'media_assets', created.id), toBlueprintMediaDoc(created), {
               merge: true,
@@ -757,7 +763,7 @@ export function MediaManagementModule({
           }
         } else {
           setStatusMessage(
-            `Uploaded "${created.title}" to app storage. Sign in with Google (${firebaseConfig.projectId} owner) and enable Firebase Storage to store binaries in Firebase Storage.`
+            `Uploaded "${created.title}" to app storage. Sign in with an authorized Firebase staff account and enable Firebase Storage to store binaries in cloud storage.`
           );
         }
       }
@@ -800,7 +806,7 @@ export function MediaManagementModule({
         const j = await res.json().catch(() => ({}));
         throw new Error(j.error || 'Failed to update media metadata.');
       }
-      if (user && isBootstrappedOwner) {
+      if (user && canManage) {
         await updateMediaAssetInFirestore(asset.id, updates).catch(async () => {
           await seedOrSyncMediaToFirestore([{ ...asset, ...updates }]);
         });
@@ -828,7 +834,7 @@ export function MediaManagementModule({
         const j = await res.json().catch(() => ({}));
         throw new Error(j.error || 'Failed to update publish state.');
       }
-      if (user && isBootstrappedOwner) {
+      if (user && canManage) {
         await updateMediaAssetInFirestore(asset.id, { is_published: nextPublished }).catch(
           async () => {
             await seedOrSyncMediaToFirestore([{ ...asset, is_published: nextPublished }]);
@@ -845,7 +851,7 @@ export function MediaManagementModule({
     setError('');
     try {
       await fetch(`/api/admin/media?id=${encodeURIComponent(asset.id)}`, { method: 'DELETE' });
-      if (user && isBootstrappedOwner) {
+      if (user && canManage) {
         await deleteMediaFromFirebase(asset.id, asset.storage_path).catch(() => undefined);
       }
       setConfirmDeleteId(null);

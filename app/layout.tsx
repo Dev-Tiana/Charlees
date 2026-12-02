@@ -1,28 +1,6 @@
 import type { Metadata } from 'next';
-import { IBM_Plex_Mono, Manrope, Playfair_Display } from 'next/font/google';
 import './globals.css';
 import { HotelDataService } from '@/lib/services/hotel-data-service';
-
-const playfairDisplay = Playfair_Display({
-  subsets: ['latin'],
-  weight: ['400', '500', '600', '700'],
-  variable: '--font-display',
-  display: 'swap',
-});
-
-const manrope = Manrope({
-  subsets: ['latin'],
-  weight: ['400', '500', '600', '700'],
-  variable: '--font-sans',
-  display: 'swap',
-});
-
-const ibmPlexMono = IBM_Plex_Mono({
-  subsets: ['latin'],
-  weight: ['400', '500', '600'],
-  variable: '--font-mono',
-  display: 'swap',
-});
 
 const siteUrl =
   process.env.NEXT_PUBLIC_SITE_URL ||
@@ -102,10 +80,16 @@ export default async function RootLayout({
   };
 
   return (
-    <html
-      lang="en"
-      className={`${playfairDisplay.variable} ${manrope.variable} ${ibmPlexMono.variable}`}
-    >
+    <html lang="en">
+      <head>
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
+        {/* eslint-disable-next-line @next/next/no-page-custom-font */}
+        <link
+          rel="stylesheet"
+          href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Manrope:wght@400;500;600;700&family=Playfair+Display:ital,wght@0,400..700;1,400..700&display=swap"
+        />
+      </head>
       <body className="min-h-screen bg-[#FAF9F6] text-[#171614] font-sans antialiased" suppressHydrationWarning>
         <script
           type="application/ld+json"

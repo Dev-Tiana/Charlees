@@ -27,7 +27,6 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import type { DevPreviewStaffCard } from '@/lib/db/seed-data';
 import type { StaffSessionClient } from '@/components/admin/AdminAuthGate';
 import type { AdminSnapshotData } from '@/components/admin/admin-types';
 import { getRoleLabel, roleHasPermission, type PermissionCode } from '@/lib/auth/permissions';
@@ -183,16 +182,12 @@ export function AdminWorkspace({
   storageMode,
   initialSnapshot = null,
   isDevelopmentMode = false,
-  devPreviewStaff = [],
-  onSwitchDevRole,
   onLogout,
 }: {
   session: StaffSessionClient;
   storageMode: 'supabase_live' | 'preview_runtime';
   initialSnapshot?: AdminSnapshotData | null;
   isDevelopmentMode?: boolean;
-  devPreviewStaff?: DevPreviewStaffCard[];
-  onSwitchDevRole?: (email: string) => Promise<void>;
   onLogout: () => void;
 }) {
   const [activeTab, setActiveTab] = useState('overview');
@@ -257,8 +252,11 @@ export function AdminWorkspace({
   }, [initialSnapshot]);
 
   const visibleNav = useMemo(
-    () => NAV_ITEMS.filter((item) => roleHasPermission(session.role, item.permission)),
-    [session.role]
+    () =>
+      NAV_ITEMS.filter((item) =>
+        roleHasPermission(session.role, item.permission, session.permissions)
+      ),
+    [session.role, session.permissions]
   );
 
   const resolvedTab = visibleNav.some((n) => n.id === activeTab)
@@ -379,25 +377,11 @@ export function AdminWorkspace({
               <span className="truncate">
                 <strong className="text-[#D6B46A] font-medium">Firebase Connected:</strong>{' '}
                 Project <span className="font-mono">{firebaseConfig.projectId}</span> active with
-                local operational fallback &amp; role preview.
+                local operational fallback.
               </span>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {onSwitchDevRole && devPreviewStaff.length > 0 ? (
-                <select
-                  aria-label="Preview staff role"
-                  value={session.email}
-                  onChange={(e) => onSwitchDevRole(e.target.value)}
-                  className="h-7 px-2 text-[11px] bg-[#0D0D0E] border border-[#3A352D] text-[#FAF9F6]"
-                >
-                  {devPreviewStaff.map((member) => (
-                    <option key={member.staffId} value={member.email}>
-                      Role: {member.roleName}
-                    </option>
-                  ))}
-                </select>
-              ) : null}
               <button
                 type="button"
                 disabled={resettingMock}
@@ -510,19 +494,35 @@ export function AdminWorkspace({
                 <OverviewModule data={data} onNavigate={setActiveTab} />
               )}
               {resolvedTab === 'reservations' && (
-                <ReservationsModule data={data} role={session.role} onRefresh={fetchSnapshot} />
+                <ReservationsModule
+                  data={data}
+                  role={session.role}
+                  permissions={session.permissions}
+                  onRefresh={fetchSnapshot}
+                />
               )}
               {resolvedTab === 'rooms' && (
-                <RoomManagementModule data={data} role={session.role} onRefresh={fetchSnapshot} />
+                <RoomManagementModule
+                  data={data}
+                  role={session.role}
+                  permissions={session.permissions}
+                  onRefresh={fetchSnapshot}
+                />
               )}
               {resolvedTab === 'availability' && <RoomAvailabilityModule data={data} />}
               {resolvedTab === 'rates' && (
-                <RatesAndPackagesModule data={data} role={session.role} onRefresh={fetchSnapshot} />
+                <RatesAndPackagesModule
+                  data={data}
+                  role={session.role}
+                  permissions={session.permissions}
+                  onRefresh={fetchSnapshot}
+                />
               )}
               {resolvedTab === 'payments' && (
                 <PaymentsTransactionsModule
                   data={data}
                   role={session.role}
+                  permissions={session.permissions}
                   onRefresh={fetchSnapshot}
                 />
               )}
@@ -530,6 +530,7 @@ export function AdminWorkspace({
                 <BankTransferConfirmationsModule
                   data={data}
                   role={session.role}
+                  permissions={session.permissions}
                   onRefresh={fetchSnapshot}
                 />
               )}
@@ -537,6 +538,7 @@ export function AdminWorkspace({
                 <CancellationRequestsModule
                   data={data}
                   role={session.role}
+                  permissions={session.permissions}
                   onRefresh={fetchSnapshot}
                 />
               )}
@@ -544,28 +546,60 @@ export function AdminWorkspace({
                 <RefundManagementModule
                   data={data}
                   role={session.role}
+                  permissions={session.permissions}
                   onRefresh={fetchSnapshot}
                 />
               )}
               {resolvedTab === 'chat' && (
-                <LiveChatModule data={data} role={session.role} onRefresh={fetchSnapshot} />
+                <LiveChatModule
+                  data={data}
+                  role={session.role}
+                  permissions={session.permissions}
+                  onRefresh={fetchSnapshot}
+                />
               )}
               {resolvedTab === 'housekeeping' && (
-                <HousekeepingModule data={data} role={session.role} onRefresh={fetchSnapshot} />
+                <HousekeepingModule
+                  data={data}
+                  role={session.role}
+                  permissions={session.permissions}
+                  onRefresh={fetchSnapshot}
+                />
               )}
               {resolvedTab === 'maintenance' && (
-                <MaintenanceModule data={data} role={session.role} onRefresh={fetchSnapshot} />
+                <MaintenanceModule
+                  data={data}
+                  role={session.role}
+                  permissions={session.permissions}
+                  onRefresh={fetchSnapshot}
+                />
               )}
               {resolvedTab === 'media' && (
-                <MediaManagementModule data={data} role={session.role} onRefresh={fetchSnapshot} />
+                <MediaManagementModule
+                  data={data}
+                  role={session.role}
+                  permissions={session.permissions}
+                  onRefresh={fetchSnapshot}
+                />
               )}
               {resolvedTab === 'staff' && (
-                <StaffManagementModule data={data} role={session.role} onRefresh={fetchSnapshot} />
+                <StaffManagementModule
+                  data={data}
+                  role={session.role}
+                  permissions={session.permissions}
+                  currentUserId={session.userId}
+                  onRefresh={fetchSnapshot}
+                />
               )}
               {resolvedTab === 'reports' && <ReportsModule data={data} />}
               {resolvedTab === 'audit' && <AuditLogsModule data={data} />}
               {resolvedTab === 'settings' && (
-                <SettingsModule data={data} role={session.role} onRefresh={fetchSnapshot} />
+                <SettingsModule
+                  data={data}
+                  role={session.role}
+                  permissions={session.permissions}
+                  onRefresh={fetchSnapshot}
+                />
               )}
             </>
           )}

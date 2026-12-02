@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { CheckCircle2, MessageSquare, RotateCcw, Send } from 'lucide-react';
-import { RoleSlug } from '@/lib/types';
+import { PermissionCode, RoleSlug } from '@/lib/types';
 import { formatLagosDateTime } from '@/lib/timezone';
 import { roleHasPermission } from '@/lib/auth/permissions';
 import { AdminSnapshotData } from '@/components/admin/admin-types';
@@ -10,13 +10,15 @@ import { AdminSnapshotData } from '@/components/admin/admin-types';
 export function LiveChatModule({
   data,
   role,
+  permissions,
   onRefresh,
 }: {
   data: AdminSnapshotData;
   role: RoleSlug;
+  permissions?: PermissionCode[];
   onRefresh: () => Promise<void>;
 }) {
-  const canReply = roleHasPermission(role, 'chat:reply');
+  const canReply = roleHasPermission(role, 'chat:reply', permissions);
   const [filter, setFilter] = useState<'all' | 'open' | 'unread' | 'resolved'>('all');
   const [selectedId, setSelectedId] = useState<string | null>(
     data.chatConversations[0]?.id || null

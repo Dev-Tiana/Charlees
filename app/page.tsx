@@ -12,6 +12,7 @@ import {
   HeroEntrance,
 } from '@/components/public/EditorialMotion';
 import { HotelDataService } from '@/lib/services/hotel-data-service';
+import type { MediaAsset } from '@/lib/types';
 
 export const revalidate = 60;
 
@@ -48,15 +49,23 @@ export default async function HomePage() {
           },
         ];
 
-  const featuredPropertyRoomAsset =
-    media.find((m) => m.id === 'deluxe-media-04-bed-seating') ??
-    media.find(
-      (m) =>
-        m.section_key === 'room_deluxe' &&
-        m.media_type === 'image' &&
-        m.is_published
-    ) ??
-    null;
+  const featuredPropertyRoomAsset: MediaAsset = {
+    id: 'homepage-featured-suite-overview',
+    title: 'Charlees Hotel & Suites Guest Accommodation',
+    alt_text:
+      'Guest bedroom at Charlees Hotel and Suites in Abraka featuring a terracotta upholstered headboard, crisp white linens, backlit marble accent panel, and globe pendant lighting.',
+    media_type: 'image',
+    section_key: 'gallery',
+    category_slug: null,
+    storage_path: '/media/property/charlees-hotel-homepage-suite.jpeg',
+    public_url: '/media/property/charlees-hotel-homepage-suite.jpeg',
+    object_position: 'center',
+    drive_file_id: null,
+    sort_order: 1,
+    is_published: true,
+    uploaded_by_staff_id: null,
+    created_at: '2026-12-02T00:00:00.000Z',
+  };
   const poolAssets = media.filter((m) => m.section_key === 'pool');
   const diningAsset = media.find((m) => m.section_key === 'dining') ?? null;
   const riverEthiopeAssets = media.filter(

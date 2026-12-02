@@ -11,7 +11,7 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    await requireStaffPermission(req, 'dashboard:view');
+    await requireStaffPermission(req, 'settings:manage');
     await HotelDataService.resetMockRuntimeDb();
     return NextResponse.json({ ok: true });
   } catch (err) {

@@ -11,10 +11,7 @@
  */
 
 import * as store from '@/lib/db/store';
-import {
-  DEV_PREVIEW_STAFF,
-  SAMPLE_BOOKING_PREVIEWS,
-} from '@/lib/db/seed-data';
+import { SAMPLE_BOOKING_PREVIEWS } from '@/lib/db/seed-data';
 import { SUPABASE_INTEGRATION_PAUSED } from '@/lib/supabase/server';
 
 export const HotelDataService = {
@@ -57,9 +54,10 @@ export const HotelDataService = {
   getPhysicalRooms: store.getPhysicalRooms,
   getStaffUsers: store.getStaffUsers,
   getStaffUserByEmail: store.getStaffUserByEmail,
+  getStaffUserByUid: store.getStaffUserByUid,
   hasActiveOwnerAccount: store.hasActiveOwnerAccount,
-  ensureBootstrappedOwnerStaffInStore: store.ensureBootstrappedOwnerStaffInStore,
-  createOrBootstrapStaff: store.createOrBootstrapStaff,
+  syncFirebaseStaffToOperationalStore: store.syncFirebaseStaffToOperationalStore,
+  updateStaffMemberInStore: store.updateStaffMemberInStore,
   updateReservationAdmin: store.updateReservationAdmin,
   reviewCancellationRequestAdmin: store.reviewCancellationRequestAdmin,
   processRefundAdmin: store.processRefundAdmin,
@@ -74,6 +72,5 @@ export const HotelDataService = {
 
   // Development Mode Helpers
   resetMockRuntimeDb: store.resetMockRuntimeDb,
-  getDevPreviewStaffAccounts: () => DEV_PREVIEW_STAFF,
   getSampleLookupBookings: () => SAMPLE_BOOKING_PREVIEWS,
 };

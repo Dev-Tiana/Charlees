@@ -8,9 +8,20 @@ interface MediaFrameProps {
   figureCode?: string;
   caption?: string;
   aspectClass?: string;
+  objectPositionClass?: string;
   tone?: 'light' | 'dark';
   priority?: boolean;
 }
+
+const OBJECT_POSITION_CLASSES: Record<
+  NonNullable<MediaAsset['object_position']>,
+  string
+> = {
+  center: 'object-center',
+  'center-lower': 'object-[center_65%]',
+  'right-mid': 'object-[68%_center]',
+  'top-mid': 'object-[center_25%]',
+};
 
 export function MediaFrame({
   asset,
@@ -18,10 +29,14 @@ export function MediaFrame({
   figureCode,
   caption,
   aspectClass = 'aspect-[4/3]',
+  objectPositionClass,
   tone = 'light',
   priority = false,
 }: MediaFrameProps) {
   const isDark = tone === 'dark';
+  const resolvedObjectPosition =
+    objectPositionClass ||
+    (asset?.object_position ? OBJECT_POSITION_CLASSES[asset.object_position] : 'object-center');
 
   return (
     <figure className="w-full">
@@ -40,7 +55,7 @@ export function MediaFrame({
               controls
               preload="metadata"
               playsInline
-              className="h-full w-full object-cover"
+              className={`h-full w-full object-cover ${resolvedObjectPosition}`}
               aria-label={asset.alt_text}
             />
           ) : (
@@ -51,7 +66,7 @@ export function MediaFrame({
               priority={priority}
               loading={priority ? undefined : 'lazy'}
               sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 45vw"
-              className="object-cover transition-transform duration-700 hover:scale-[1.02]"
+              className={`object-cover ${resolvedObjectPosition} transition-transform duration-700 hover:scale-[1.02]`}
               referrerPolicy="no-referrer"
             />
           )

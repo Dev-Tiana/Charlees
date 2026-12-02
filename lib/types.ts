@@ -6,6 +6,34 @@ export type RoleSlug =
   | 'accountant'
   | 'housekeeping';
 
+export type PermissionCode =
+  | 'dashboard:view'
+  | 'reservations:view'
+  | 'reservations:manage'
+  | 'reservations:cancel_override'
+  | 'cancellations:view'
+  | 'cancellations:review'
+  | 'rooms:view'
+  | 'rooms:manage'
+  | 'availability:view'
+  | 'rates:manage'
+  | 'housekeeping:view'
+  | 'housekeeping:manage'
+  | 'maintenance:view'
+  | 'maintenance:manage'
+  | 'payments:view'
+  | 'payments:verify'
+  | 'refunds:view'
+  | 'refunds:approve'
+  | 'refunds:process'
+  | 'chat:view'
+  | 'chat:reply'
+  | 'media:manage'
+  | 'staff:manage'
+  | 'audit:view'
+  | 'reports:view'
+  | 'settings:manage';
+
 export type ReservationStatus =
   | 'pending_payment'
   | 'confirmed'
@@ -264,8 +292,10 @@ export interface StaffUser {
   role_name: string;
   department: string;
   employment_status: 'active' | 'suspended' | 'inactive';
+  permissions?: PermissionCode[] | null;
   password_hash?: string | null;
   created_at: string;
+  updated_at?: string | null;
 }
 
 export interface ChatConversation {

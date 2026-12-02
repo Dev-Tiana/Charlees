@@ -17,6 +17,7 @@ import {
   NotificationRecord,
   PaymentMethod,
   PaymentRecord,
+  PermissionCode,
   PhysicalRoom,
   RefundRecord,
   Reservation,
@@ -38,7 +39,8 @@ import {
   datesOverlap,
 } from '@/lib/timezone';
 import { createSupabaseAdminClient, isSupabaseConfigured } from '@/lib/supabase/server';
-import { getRoleLabel } from '@/lib/auth/permissions';
+import { getRoleLabel, sanitizePermissionsForRole } from '@/lib/auth/permissions';
+import { fetchBootstrapMetaFromFirestore } from '@/lib/firebase/server-auth';
 
 interface RuntimeDatabase {
   room_categories: RoomCategory[];
@@ -349,6 +351,34 @@ function normalizeRuntimeDb(parsed: RuntimeDatabase): { db: RuntimeDatabase; dir
     parsed.chat_conversations = operational.chat_conversations;
     parsed.chat_messages = operational.chat_messages;
     dirty = true;
+  }
+
+  if (Array.isArray(parsed.staff_users)) {
+    const LEGACY_DEMO_IDS = new Set([
+      'staff-admin-1',
+      'staff-manager-1',
+      'staff-reception-1',
+      'staff-accountant-1',
+      'staff-housekeeping-1',
+    ]);
+    const filtered = parsed.staff_users.filter(
+      (s) => s.id !== 'staff-owner-1' && s.user_id !== 'user-owner-1'
+    );
+    if (filtered.length !== parsed.staff_users.length) {
+      parsed.staff_users = filtered;
+      dirty = true;
+    }
+    for (const s of parsed.staff_users) {
+      if (LEGACY_DEMO_IDS.has(s.id) && (s.employment_status !== 'inactive' || s.password_hash)) {
+        s.employment_status = 'inactive';
+        s.password_hash = null;
+        dirty = true;
+      }
+      if (s.password_hash) {
+        s.password_hash = null;
+        dirty = true;
+      }
+    }
   }
 
   return { db: parsed, dirty };
@@ -2232,124 +2262,153 @@ export async function getAdminSnapshot() {
 // ============================================================================
 // STAFF AUTHENTICATION & RBAC REPOSITORY
 // ============================================================================
+function sanitizeStaffUserRecord(staff: StaffUser): StaffUser {
+  return {
+    id: staff.id,
+    user_id: staff.user_id,
+    email: staff.email.toLowerCase().trim(),
+    full_name: staff.full_name,
+    phone: staff.phone ?? null,
+    role_slug: staff.role_slug,
+    role_name: staff.role_name || getRoleLabel(staff.role_slug),
+    department: staff.department || 'Operations',
+    employment_status: staff.employment_status,
+    permissions: sanitizePermissionsForRole(staff.role_slug, staff.permissions),
+    created_at: staff.created_at,
+    updated_at: staff.updated_at ?? null,
+  };
+}
+
+async function querySupabaseStaffByUserRow(
+  sb: NonNullable<ReturnType<typeof createSupabaseAdminClient>>,
+  userRow: { id: string; email: string; full_name: string; phone?: string | null; firebase_uid?: string | null }
+): Promise<StaffUser | null> {
+  // Query custom_permissions if migration 006 has run; otherwise fall back safely
+  let staffRow: Record<string, unknown> | null = null;
+  const { data: withPerms, error: permErr } = await sb
+    .from('staff')
+    .select('id, user_id, department, employment_status, custom_permissions, created_at, updated_at, roles(slug, name)')
+    .eq('user_id', userRow.id)
+    .maybeSingle();
+
+  if (permErr) {
+    const { data: fallbackRow, error: sErr } = await sb
+      .from('staff')
+      .select('id, user_id, department, employment_status, created_at, updated_at, roles(slug, name)')
+      .eq('user_id', userRow.id)
+      .maybeSingle();
+    if (sErr) {
+      throw new Error(`Supabase staff lookup failed: ${sErr.message}`);
+    }
+    staffRow = (fallbackRow as Record<string, unknown> | null) ?? null;
+  } else {
+    staffRow = (withPerms as Record<string, unknown> | null) ?? null;
+  }
+
+  if (!staffRow) return null;
+  const r = staffRow.roles as Record<string, unknown> | null;
+  const roleSlug = ((r?.slug as RoleSlug) || 'receptionist') as RoleSlug;
+  const rawPerms = Array.isArray(staffRow.custom_permissions)
+    ? (staffRow.custom_permissions as unknown[]).filter((p): p is string => typeof p === 'string')
+    : null;
+
+  return sanitizeStaffUserRecord({
+    id: staffRow.id as string,
+    user_id: (userRow.firebase_uid as string) || (staffRow.user_id as string),
+    email: userRow.email,
+    full_name: userRow.full_name,
+    phone: userRow.phone ?? null,
+    role_slug: roleSlug,
+    role_name: (r?.name as string) || getRoleLabel(roleSlug),
+    department: (staffRow.department as string) || 'Operations',
+    employment_status: staffRow.employment_status as StaffUser['employment_status'],
+    permissions: sanitizePermissionsForRole(roleSlug, rawPerms),
+    created_at: staffRow.created_at as string,
+    updated_at: (staffRow.updated_at as string) || null,
+  });
+}
+
 export async function getStaffUserByEmail(email: string): Promise<StaffUser | null> {
   const normalized = email.trim().toLowerCase();
   if (!normalized) return null;
 
   if (isSupabaseConfigured()) {
     const sb = createSupabaseAdminClient()!;
-    const { data: userRow, error: uErr } = await sb
+    let userRow: { id: string; email: string; full_name: string; phone?: string | null; firebase_uid?: string | null } | null = null;
+    const { data: withUid, error: uUidErr } = await sb
       .from('users')
-      .select('id, email, full_name, phone, password_hash')
+      .select('id, email, full_name, phone, firebase_uid')
       .eq('email', normalized)
       .maybeSingle();
-    if (uErr) {
-      throw new Error(`Supabase users lookup failed: ${uErr.message}`);
+
+    if (uUidErr) {
+      const { data: fallbackUser, error: uErr } = await sb
+        .from('users')
+        .select('id, email, full_name, phone')
+        .eq('email', normalized)
+        .maybeSingle();
+      if (uErr) {
+        throw new Error(`Supabase users lookup failed: ${uErr.message}`);
+      }
+      userRow = fallbackUser;
+    } else {
+      userRow = withUid;
     }
+
     if (!userRow) return null;
-
-    const { data: staffRow, error: sErr } = await sb
-      .from('staff')
-      .select('id, user_id, department, employment_status, created_at, roles(slug, name)')
-      .eq('user_id', userRow.id)
-      .maybeSingle();
-    if (sErr) {
-      throw new Error(`Supabase staff lookup failed: ${sErr.message}`);
-    }
-    if (!staffRow) return null;
-
-    const r = (staffRow as Record<string, unknown>).roles as Record<string, unknown> | null;
-    return {
-      id: staffRow.id as string,
-      user_id: staffRow.user_id as string,
-      email: userRow.email as string,
-      full_name: userRow.full_name as string,
-      phone: (userRow.phone as string) || null,
-      role_slug: (r?.slug as RoleSlug) || 'receptionist',
-      role_name: (r?.name as string) || 'Receptionist',
-      department: staffRow.department as string,
-      employment_status: staffRow.employment_status as StaffUser['employment_status'],
-      password_hash: (userRow.password_hash as string) || null,
-      created_at: staffRow.created_at as string,
-    };
+    return querySupabaseStaffByUserRow(sb, userRow);
   }
 
   const db = await readRuntimeDb();
-  return db.staff_users.find((s) => s.email.toLowerCase() === normalized) ?? null;
+  const match = db.staff_users.find((s) => s.email.toLowerCase() === normalized);
+  return match ? sanitizeStaffUserRecord(match) : null;
 }
 
-export async function ensureBootstrappedOwnerStaffInStore(params: {
-  email: string;
-  fullName: string;
-}): Promise<StaffUser | null> {
-  const normalized = params.email.trim().toLowerCase();
-  const existing = await getStaffUserByEmail(normalized);
-  if (existing) return existing;
+export async function getStaffUserByUid(uid: string): Promise<StaffUser | null> {
+  const trimmed = uid.trim();
+  if (!trimmed) return null;
 
-  if (!isSupabaseConfigured()) {
-    return null;
-  }
-
-  const sb = createSupabaseAdminClient()!;
-  const { data: ownerRole, error: roleErr } = await sb
-    .from('roles')
-    .select('id, slug, name')
-    .eq('slug', 'owner')
-    .maybeSingle();
-  if (roleErr || !ownerRole) {
-    return null;
-  }
-
-  let { data: userRow } = await sb
-    .from('users')
-    .select('id, email, full_name, phone')
-    .eq('email', normalized)
-    .maybeSingle();
-
-  if (!userRow) {
-    const { data: insertedUser, error: uErr } = await sb
+  if (isSupabaseConfigured()) {
+    const sb = createSupabaseAdminClient()!;
+    const { data: byFbUid, error: fbErr } = await sb
       .from('users')
-      .insert({
-        email: normalized,
-        full_name: params.fullName || 'Charlees Hotel Owner',
-        is_active: true,
-      })
-      .select('id, email, full_name, phone')
-      .single();
-    if (uErr || !insertedUser) return null;
-    userRow = insertedUser;
+      .select('id, email, full_name, phone, firebase_uid')
+      .eq('firebase_uid', trimmed)
+      .maybeSingle();
+
+    if (!fbErr && byFbUid) {
+      return querySupabaseStaffByUserRow(sb, byFbUid);
+    }
+
+    if (isUuid(trimmed)) {
+      const { data: byUuid, error: uErr } = await sb
+        .from('users')
+        .select('id, email, full_name, phone')
+        .eq('id', trimmed)
+        .maybeSingle();
+      if (uErr) {
+        throw new Error(`Supabase user UID lookup failed: ${uErr.message}`);
+      }
+      if (byUuid) {
+        return querySupabaseStaffByUserRow(sb, byUuid);
+      }
+    }
+    return null;
   }
 
-  const { data: staffRow, error: sErr } = await sb
-    .from('staff')
-    .upsert(
-      {
-        user_id: userRow.id,
-        role_id: ownerRole.id,
-        department: 'Executive Management',
-        employment_status: 'active',
-      },
-      { onConflict: 'user_id' }
-    )
-    .select('id, user_id, department, employment_status, created_at')
-    .single();
-  if (sErr || !staffRow) return null;
-
-  return {
-    id: staffRow.id as string,
-    user_id: staffRow.user_id as string,
-    email: userRow.email as string,
-    full_name: userRow.full_name as string,
-    phone: (userRow.phone as string) || null,
-    role_slug: 'owner',
-    role_name: ownerRole.name as string,
-    department: staffRow.department as string,
-    employment_status: 'active',
-    created_at: staffRow.created_at as string,
-  };
+  const db = await readRuntimeDb();
+  const match = db.staff_users.find((s) => s.user_id === trimmed || s.id === trimmed);
+  return match ? sanitizeStaffUserRecord(match) : null;
 }
 
 export async function hasActiveOwnerAccount(): Promise<boolean> {
+  try {
+    const meta = await fetchBootstrapMetaFromFirestore();
+    return meta.ownerInitialized;
+  } catch {
+    // Fall back to operational DB check only if Firestore metadata lookup is unreachable
+  }
+
   if (isSupabaseConfigured()) {
     const sb = createSupabaseAdminClient()!;
     const { data: ownerRole, error: roleErr } = await sb
@@ -2381,45 +2440,67 @@ export async function hasActiveOwnerAccount(): Promise<boolean> {
 export async function getStaffUsers(): Promise<StaffUser[]> {
   if (isSupabaseConfigured()) {
     const sb = createSupabaseAdminClient()!;
+    let rows: Record<string, unknown>[] = [];
     const { data, error } = await sb
       .from('staff')
-      .select('id, user_id, department, employment_status, created_at, users(email, full_name, phone, password_hash), roles(slug, name)');
+      .select('id, user_id, department, employment_status, custom_permissions, created_at, updated_at, users(email, full_name, phone, firebase_uid), roles(slug, name)');
+
     if (error) {
-      throw new Error(`Supabase staff query failed: ${error.message}`);
+      const { data: fallbackData, error: fallbackErr } = await sb
+        .from('staff')
+        .select('id, user_id, department, employment_status, created_at, updated_at, users(email, full_name, phone), roles(slug, name)');
+      if (fallbackErr) {
+        throw new Error(`Supabase staff query failed: ${fallbackErr.message}`);
+      }
+      rows = (fallbackData || []) as Record<string, unknown>[];
+    } else {
+      rows = (data || []) as Record<string, unknown>[];
     }
-    return (data || []).map((row: Record<string, unknown>) => {
-      const u = row.users as Record<string, unknown>;
-      const r = row.roles as Record<string, unknown>;
-      return {
+
+    return rows.map((row) => {
+      const u = row.users as Record<string, unknown> | null;
+      const r = row.roles as Record<string, unknown> | null;
+      const roleSlug = ((r?.slug as RoleSlug) || 'receptionist') as RoleSlug;
+      const rawPerms = Array.isArray(row.custom_permissions)
+        ? (row.custom_permissions as unknown[]).filter((p): p is string => typeof p === 'string')
+        : null;
+      return sanitizeStaffUserRecord({
         id: row.id as string,
-        user_id: row.user_id as string,
+        user_id: ((u?.firebase_uid as string) || (row.user_id as string)) ?? '',
         email: (u?.email as string) || '',
         full_name: (u?.full_name as string) || '',
         phone: (u?.phone as string) || null,
-        role_slug: (r?.slug as RoleSlug) || 'receptionist',
-        role_name: (r?.name as string) || 'Receptionist',
-        department: row.department as string,
+        role_slug: roleSlug,
+        role_name: (r?.name as string) || getRoleLabel(roleSlug),
+        department: (row.department as string) || 'Operations',
         employment_status: row.employment_status as StaffUser['employment_status'],
-        password_hash: (u?.password_hash as string) || null,
+        permissions: sanitizePermissionsForRole(roleSlug, rawPerms),
         created_at: row.created_at as string,
-      };
+        updated_at: (row.updated_at as string) || null,
+      });
     });
   }
   const db = await readRuntimeDb();
-  return db.staff_users;
+  return db.staff_users.map((s) => sanitizeStaffUserRecord(s));
 }
 
-export async function createOrBootstrapStaff(params: {
+export async function syncFirebaseStaffToOperationalStore(params: {
+  uid: string;
   email: string;
   fullName: string;
-  phone?: string;
+  phone?: string | null;
   roleSlug: RoleSlug;
-  department: string;
-  passwordHash: string;
-  actor?: { userId: string; email: string; role: RoleSlug };
+  department?: string;
+  employmentStatus?: StaffUser['employment_status'];
+  permissions?: PermissionCode[] | null;
+  actor?: { userId?: string; email?: string; role?: RoleSlug };
+  action?: string;
 }): Promise<StaffUser> {
   const nowIso = new Date().toISOString();
   const normalizedEmail = params.email.trim().toLowerCase();
+  const sanitizedPermissions = sanitizePermissionsForRole(params.roleSlug, params.permissions);
+  const status = params.employmentStatus ?? 'active';
+  const department = params.department?.trim() || 'Operations';
 
   if (isSupabaseConfigured()) {
     const sb = createSupabaseAdminClient()!;
@@ -2431,89 +2512,391 @@ export async function createOrBootstrapStaff(params: {
       .single();
     if (!role) throw new Error('Invalid staff role.');
 
-    const { data: user, error: uErr } = await sb
+    // Locate existing user by firebase_uid (if migrated) or email
+    let existingUser: { id: string; email: string; full_name: string; phone?: string | null } | null = null;
+    const { data: byFb, error: fbQueryErr } = await sb
       .from('users')
-      .insert({
-        email: normalizedEmail,
-        full_name: params.fullName,
-        phone: params.phone ?? null,
-        password_hash: params.passwordHash,
-      })
-      .select('*')
-      .single();
-    if (uErr || !user) throw new Error(uErr?.message || 'Unable to create user.');
+      .select('id, email, full_name, phone')
+      .eq('firebase_uid', params.uid)
+      .maybeSingle();
+    if (!fbQueryErr && byFb) {
+      existingUser = byFb;
+    }
+    if (!existingUser) {
+      const { data: byEmail } = await sb
+        .from('users')
+        .select('id, email, full_name, phone')
+        .eq('email', normalizedEmail)
+        .maybeSingle();
+      existingUser = byEmail;
+    }
 
-    const { data: staff, error: sErr } = await sb
+    let userRowId = existingUser?.id;
+    if (existingUser) {
+      const { error: updErr } = await sb
+        .from('users')
+        .update({
+          full_name: params.fullName,
+          phone: params.phone ?? existingUser.phone ?? null,
+          password_hash: null,
+          is_active: status === 'active',
+          firebase_uid: params.uid,
+          updated_at: nowIso,
+        })
+        .eq('id', existingUser.id);
+      if (updErr) {
+        // Retry without firebase_uid if migration 006 hasn't been executed
+        const { error: retryErr } = await sb
+          .from('users')
+          .update({
+            full_name: params.fullName,
+            phone: params.phone ?? existingUser.phone ?? null,
+            password_hash: null,
+            is_active: status === 'active',
+            updated_at: nowIso,
+          })
+          .eq('id', existingUser.id);
+        if (retryErr) throw new Error(`Unable to update user record: ${retryErr.message}`);
+      }
+    } else {
+      const { data: insertedUser, error: insErr } = await sb
+        .from('users')
+        .insert({
+          email: normalizedEmail,
+          full_name: params.fullName,
+          phone: params.phone ?? null,
+          password_hash: null,
+          is_active: status === 'active',
+          firebase_uid: params.uid,
+        })
+        .select('id')
+        .single();
+      if (insErr) {
+        const { data: retryInsert, error: retryErr } = await sb
+          .from('users')
+          .insert({
+            email: normalizedEmail,
+            full_name: params.fullName,
+            phone: params.phone ?? null,
+            password_hash: null,
+            is_active: status === 'active',
+          })
+          .select('id')
+          .single();
+        if (retryErr || !retryInsert) {
+          throw new Error(retryErr?.message || 'Unable to create user.');
+        }
+        userRowId = retryInsert.id as string;
+      } else {
+        userRowId = insertedUser.id as string;
+      }
+    }
+
+    let staffRow: Record<string, unknown> | null = null;
+    const { data: upsertedStaff, error: sErr } = await sb
       .from('staff')
-      .insert({
-        user_id: user.id,
-        role_id: role.id,
-        department: params.department,
-        employment_status: 'active',
-      })
-      .select('*')
+      .upsert(
+        {
+          user_id: userRowId,
+          role_id: role.id,
+          department,
+          employment_status: status,
+          custom_permissions: sanitizedPermissions,
+          updated_at: nowIso,
+        },
+        { onConflict: 'user_id' }
+      )
+      .select('id, user_id, department, employment_status, created_at, updated_at')
       .single();
-    if (sErr || !staff) throw new Error(sErr?.message || 'Unable to create staff profile.');
 
-    await sb.from('audit_logs').insert({
-      actor_user_id: actorIds.userId ?? user.id,
-      actor_email: params.actor?.email ?? normalizedEmail,
-      actor_role: params.actor?.role ?? params.roleSlug,
-      action: params.actor ? 'staff.created' : 'staff.owner_bootstrapped',
-      entity_type: 'staff',
-      entity_id: staff.id,
-      details: { email: normalizedEmail, role: params.roleSlug },
-    });
+    if (sErr) {
+      const { data: fallbackStaff, error: fallbackErr } = await sb
+        .from('staff')
+        .upsert(
+          {
+            user_id: userRowId,
+            role_id: role.id,
+            department,
+            employment_status: status,
+            updated_at: nowIso,
+          },
+          { onConflict: 'user_id' }
+        )
+        .select('id, user_id, department, employment_status, created_at, updated_at')
+        .single();
+      if (fallbackErr || !fallbackStaff) {
+        throw new Error(fallbackErr?.message || 'Unable to sync staff profile.');
+      }
+      staffRow = fallbackStaff as Record<string, unknown>;
+    } else {
+      staffRow = upsertedStaff as Record<string, unknown>;
+    }
 
-    return {
-      id: staff.id,
-      user_id: user.id,
+    if (params.action) {
+      await sb.from('audit_logs').insert({
+        actor_user_id: actorIds.userId ?? userRowId,
+        actor_email: params.actor?.email ?? normalizedEmail,
+        actor_role: params.actor?.role ?? params.roleSlug,
+        action: params.action,
+        entity_type: 'staff',
+        entity_id: staffRow.id as string,
+        details: {
+          uid: params.uid,
+          email: normalizedEmail,
+          role: params.roleSlug,
+          employment_status: status,
+        },
+      });
+    }
+
+    return sanitizeStaffUserRecord({
+      id: staffRow.id as string,
+      user_id: params.uid,
       email: normalizedEmail,
       full_name: params.fullName,
       phone: params.phone ?? null,
       role_slug: params.roleSlug,
-      role_name: role.name,
-      department: params.department,
-      employment_status: 'active',
-      created_at: nowIso,
-    };
+      role_name: (role.name as string) || getRoleLabel(params.roleSlug),
+      department,
+      employment_status: status,
+      permissions: sanitizedPermissions,
+      created_at: (staffRow.created_at as string) || nowIso,
+      updated_at: nowIso,
+    });
   }
 
   return withLock(async () => {
     const db = await readRuntimeDb();
-    if (db.staff_users.some((s) => s.email.toLowerCase() === normalizedEmail)) {
-      throw new Error('A staff account with this email already exists.');
+    const existingIdx = db.staff_users.findIndex(
+      (s) => s.user_id === params.uid || s.email.toLowerCase() === normalizedEmail
+    );
+
+    let saved: StaffUser;
+    if (existingIdx >= 0) {
+      const current = db.staff_users[existingIdx];
+      saved = {
+        ...current,
+        user_id: params.uid,
+        email: normalizedEmail,
+        full_name: params.fullName,
+        phone: params.phone !== undefined ? params.phone : current.phone,
+        role_slug: params.roleSlug,
+        role_name: getRoleLabel(params.roleSlug),
+        department,
+        employment_status: status,
+        permissions: sanitizedPermissions,
+        password_hash: null,
+        updated_at: nowIso,
+      };
+      db.staff_users[existingIdx] = saved;
+    } else {
+      saved = {
+        id: params.uid,
+        user_id: params.uid,
+        email: normalizedEmail,
+        full_name: params.fullName,
+        phone: params.phone ?? null,
+        role_slug: params.roleSlug,
+        role_name: getRoleLabel(params.roleSlug),
+        department,
+        employment_status: status,
+        permissions: sanitizedPermissions,
+        password_hash: null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      db.staff_users.push(saved);
     }
 
-    const staffUser: StaffUser = {
-      id: crypto.randomUUID(),
-      user_id: crypto.randomUUID(),
-      email: normalizedEmail,
-      full_name: params.fullName,
-      phone: params.phone ?? null,
-      role_slug: params.roleSlug,
-      role_name: getRoleLabel(params.roleSlug),
-      department: params.department,
-      employment_status: 'active',
-      password_hash: params.passwordHash,
-      created_at: nowIso,
+    if (params.action) {
+      db.audit_logs.unshift({
+        id: crypto.randomUUID(),
+        actor_user_id: params.actor?.userId ?? params.uid,
+        actor_email: params.actor?.email ?? normalizedEmail,
+        actor_role: params.actor?.role ?? params.roleSlug,
+        action: params.action,
+        entity_type: 'staff',
+        entity_id: saved.id,
+        details: {
+          uid: params.uid,
+          email: normalizedEmail,
+          role: params.roleSlug,
+          employment_status: status,
+        },
+        created_at: nowIso,
+      });
+    }
+
+    await writeRuntimeDb(db);
+    return sanitizeStaffUserRecord(saved);
+  });
+}
+
+export async function updateStaffMemberInStore(params: {
+  targetUidOrId: string;
+  fullName?: string;
+  phone?: string | null;
+  department?: string;
+  roleSlug?: RoleSlug;
+  employmentStatus?: StaffUser['employment_status'];
+  permissions?: PermissionCode[] | null;
+  actor: { userId: string; staffId?: string; email: string; role: RoleSlug };
+}): Promise<StaffUser> {
+  const nowIso = new Date().toISOString();
+
+  if (isSupabaseConfigured()) {
+    const sb = createSupabaseAdminClient()!;
+    const actorIds = await resolveActorUuids(sb, params.actor);
+    const existing =
+      (await getStaffUserByUid(params.targetUidOrId)) ||
+      (await getStaffUsers()).find(
+        (s) => s.id === params.targetUidOrId || s.user_id === params.targetUidOrId
+      );
+    if (!existing) {
+      throw new Error('Staff account not found.');
+    }
+
+    const nextRole = params.roleSlug ?? existing.role_slug;
+    const nextStatus = params.employmentStatus ?? existing.employment_status;
+    const nextPermissions = sanitizePermissionsForRole(
+      nextRole,
+      params.permissions !== undefined ? params.permissions : existing.permissions
+    );
+
+    const { data: staffRecord } = await sb
+      .from('staff')
+      .select('id, user_id')
+      .eq('id', existing.id)
+      .maybeSingle();
+    if (!staffRecord) throw new Error('Staff account not found.');
+
+    const { data: roleRow } = await sb
+      .from('roles')
+      .select('id, slug, name')
+      .eq('slug', nextRole)
+      .single();
+    if (!roleRow) throw new Error('Invalid staff role.');
+
+    if (params.fullName !== undefined || params.phone !== undefined || params.employmentStatus !== undefined) {
+      await sb
+        .from('users')
+        .update({
+          ...(params.fullName !== undefined ? { full_name: params.fullName } : {}),
+          ...(params.phone !== undefined ? { phone: params.phone } : {}),
+          is_active: nextStatus === 'active',
+          updated_at: nowIso,
+        })
+        .eq('id', staffRecord.user_id);
+    }
+
+    const { error: updErr } = await sb
+      .from('staff')
+      .update({
+        role_id: roleRow.id,
+        ...(params.department !== undefined ? { department: params.department } : {}),
+        employment_status: nextStatus,
+        custom_permissions: nextPermissions,
+        updated_at: nowIso,
+      })
+      .eq('id', staffRecord.id);
+
+    if (updErr) {
+      const { error: fallbackErr } = await sb
+        .from('staff')
+        .update({
+          role_id: roleRow.id,
+          ...(params.department !== undefined ? { department: params.department } : {}),
+          employment_status: nextStatus,
+          updated_at: nowIso,
+        })
+        .eq('id', staffRecord.id);
+      if (fallbackErr) {
+        throw new Error(fallbackErr.message || 'Unable to update staff profile.');
+      }
+    }
+
+    await sb.from('audit_logs').insert({
+      actor_user_id: actorIds.userId,
+      actor_email: params.actor.email,
+      actor_role: params.actor.role,
+      action:
+        params.employmentStatus && params.employmentStatus !== existing.employment_status
+          ? 'staff.status_updated'
+          : 'staff.updated',
+      entity_type: 'staff',
+      entity_id: staffRecord.id as string,
+      details: {
+        target_email: existing.email,
+        role: nextRole,
+        employment_status: nextStatus,
+      },
+    });
+
+    return sanitizeStaffUserRecord({
+      ...existing,
+      full_name: params.fullName ?? existing.full_name,
+      phone: params.phone !== undefined ? params.phone : existing.phone,
+      department: params.department ?? existing.department,
+      role_slug: nextRole,
+      role_name: (roleRow.name as string) || getRoleLabel(nextRole),
+      employment_status: nextStatus,
+      permissions: nextPermissions,
+      updated_at: nowIso,
+    });
+  }
+
+  return withLock(async () => {
+    const db = await readRuntimeDb();
+    const idx = db.staff_users.findIndex(
+      (s) => s.user_id === params.targetUidOrId || s.id === params.targetUidOrId
+    );
+    if (idx < 0) {
+      throw new Error('Staff account not found.');
+    }
+
+    const current = db.staff_users[idx];
+    const nextRole = params.roleSlug ?? current.role_slug;
+    const nextStatus = params.employmentStatus ?? current.employment_status;
+    const nextPermissions = sanitizePermissionsForRole(
+      nextRole,
+      params.permissions !== undefined ? params.permissions : current.permissions
+    );
+
+    const updated: StaffUser = {
+      ...current,
+      full_name: params.fullName ?? current.full_name,
+      phone: params.phone !== undefined ? params.phone : current.phone,
+      department: params.department ?? current.department,
+      role_slug: nextRole,
+      role_name: getRoleLabel(nextRole),
+      employment_status: nextStatus,
+      permissions: nextPermissions,
+      password_hash: null,
+      updated_at: nowIso,
     };
-    db.staff_users.push(staffUser);
+    db.staff_users[idx] = updated;
 
     db.audit_logs.unshift({
       id: crypto.randomUUID(),
-      actor_user_id: params.actor?.userId ?? staffUser.user_id,
-      actor_email: params.actor?.email ?? normalizedEmail,
-      actor_role: params.actor?.role ?? params.roleSlug,
-      action: params.actor ? 'staff.created' : 'staff.owner_bootstrapped',
+      actor_user_id: params.actor.userId,
+      actor_email: params.actor.email,
+      actor_role: params.actor.role,
+      action:
+        params.employmentStatus && params.employmentStatus !== current.employment_status
+          ? 'staff.status_updated'
+          : 'staff.updated',
       entity_type: 'staff',
-      entity_id: staffUser.id,
-      details: { email: normalizedEmail, role: params.roleSlug },
+      entity_id: updated.id,
+      details: {
+        target_email: updated.email,
+        role: nextRole,
+        employment_status: nextStatus,
+      },
       created_at: nowIso,
     });
 
     await writeRuntimeDb(db);
-    return staffUser;
+    return sanitizeStaffUserRecord(updated);
   });
 }
 

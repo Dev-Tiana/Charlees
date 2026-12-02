@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import { AlertTriangle, CalendarDays } from 'lucide-react';
-import { PhysicalRoom, RoomCategory, RoleSlug } from '@/lib/types';
+import { PermissionCode, PhysicalRoom, RoomCategory, RoleSlug } from '@/lib/types';
 import { formatNaira, getLagosDateString } from '@/lib/timezone';
 import { roleHasPermission } from '@/lib/auth/permissions';
 import { AdminSnapshotData } from '@/components/admin/admin-types';
@@ -42,13 +42,15 @@ function parseBulkRoomNumbersInput(raw: string): string[] {
 export function RoomManagementModule({
   data,
   role,
+  permissions,
   onRefresh,
 }: {
   data: AdminSnapshotData;
   role: RoleSlug;
+  permissions?: PermissionCode[];
   onRefresh: () => Promise<void>;
 }) {
-  const canManage = roleHasPermission(role, 'rooms:manage');
+  const canManage = roleHasPermission(role, 'rooms:manage', permissions);
   const [newNumber, setNewNumber] = useState('');
   const [newFloor, setNewFloor] = useState('First Level');
   const [newCategoryId, setNewCategoryId] = useState(data.categories[0]?.id || '');
@@ -730,13 +732,15 @@ export function RoomAvailabilityModule({ data }: { data: AdminSnapshotData }) {
 export function RatesAndPackagesModule({
   data,
   role,
+  permissions,
   onRefresh,
 }: {
   data: AdminSnapshotData;
   role: RoleSlug;
+  permissions?: PermissionCode[];
   onRefresh: () => Promise<void>;
 }) {
-  const canManage = roleHasPermission(role, 'rates:manage');
+  const canManage = roleHasPermission(role, 'rates:manage', permissions);
   const [rates, setRates] = useState<Record<string, number>>(() =>
     Object.fromEntries(data.categories.map((c) => [c.id, c.nightly_rate_ngn]))
   );

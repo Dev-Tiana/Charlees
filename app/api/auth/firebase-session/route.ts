@@ -1,12 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { buildSessionCookieHeader, signSessionToken } from '@/lib/auth/session';
 import {
-  ensureBootstrappedOwnerStaffInStore,
+  buildSessionCookieHeader,
+  clearSessionCookieHeader,
+  signSessionToken,
+} from '@/lib/auth/session';
+import { sanitizePermissionsForRole } from '@/lib/auth/permissions';
+import {
   getStaffUserByEmail,
+  getStaffUserByUid,
+  syncFirebaseStaffToOperationalStore,
 } from '@/lib/db/store';
-import firebaseConfig from '@/firebase-applet-config.json';
-import { isBootstrappedOwnerEmail } from '@/lib/firebase/client';
+import {
+  fetchStaffProfileFromFirestoreServer,
+  verifyFirebaseIdToken,
+} from '@/lib/firebase/server-auth';
 
 const schema = z.object({
   idToken: z.string().min(20),
@@ -17,69 +25,113 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const parsed = schema.safeParse(body);
     if (!parsed.success) {
-      return NextResponse.json({ error: 'Valid Firebase ID token is required.' }, { status: 400 });
+      return NextResponse.json(
+        { error: 'Valid Firebase ID token is required.' },
+        { status: 400 }
+      );
     }
 
-    const lookupRes = await fetch(
-      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseConfig.apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken: parsed.data.idToken }),
-      }
-    );
-
-    if (!lookupRes.ok) {
-      return NextResponse.json({ error: 'Invalid or expired Firebase authentication token.' }, { status: 401 });
+    let identity;
+    try {
+      identity = await verifyFirebaseIdToken(parsed.data.idToken);
+    } catch {
+      const res = NextResponse.json(
+        { error: 'Invalid or expired Firebase authentication token.' },
+        { status: 401 }
+      );
+      res.headers.set('Set-Cookie', clearSessionCookieHeader());
+      return res;
     }
 
-    const lookupJson = (await lookupRes.json()) as {
-      users?: Array<{
-        localId: string;
-        email?: string;
-        emailVerified?: boolean;
-        displayName?: string;
-      }>;
-    };
-
-    const fbUser = lookupJson.users?.[0];
-    if (!fbUser?.email || !fbUser.emailVerified) {
+    // Google Sign-In requires a verified email address
+    if (identity.providers.includes('google.com') && !identity.emailVerified) {
       return NextResponse.json(
         { error: 'A verified Google account email is required to access Charlees Management.' },
         { status: 403 }
       );
     }
 
-    const normalizedEmail = fbUser.email.toLowerCase().trim();
-    let staffMatch = await getStaffUserByEmail(normalizedEmail);
-    const isBootstrappedOwner = isBootstrappedOwnerEmail(normalizedEmail);
-
-    if (isBootstrappedOwner && !staffMatch) {
-      staffMatch = await ensureBootstrappedOwnerStaffInStore({
-        email: normalizedEmail,
-        fullName: fbUser.displayName || 'Charlees Hotel Owner',
-      });
+    // Authoritative staff identity, role & employment status come from Firestore /staff_users/{uid}
+    let firestoreStaff = null;
+    try {
+      firestoreStaff = await fetchStaffProfileFromFirestoreServer(
+        identity.uid,
+        parsed.data.idToken
+      );
+    } catch (err) {
+      if (err instanceof Error && err.message === 'FIRESTORE_ACCESS_DENIED') {
+        const res = NextResponse.json(
+          { error: `Account ${identity.email} is not authorized or has been suspended.` },
+          { status: 403 }
+        );
+        res.headers.set('Set-Cookie', clearSessionCookieHeader());
+        return res;
+      }
+      throw err;
     }
 
-    if (!isBootstrappedOwner && (!staffMatch || staffMatch.employment_status !== 'active')) {
+    if (!firestoreStaff) {
+      const res = NextResponse.json(
+        {
+          error: `Account ${identity.email} does not have an assigned Charlees Hotel staff profile. Please contact the Owner.`,
+        },
+        { status: 403 }
+      );
+      res.headers.set('Set-Cookie', clearSessionCookieHeader());
+      return res;
+    }
+
+    if (firestoreStaff.employment_status !== 'active') {
+      const res = NextResponse.json(
+        {
+          error: `Staff account ${identity.email} is currently ${firestoreStaff.employment_status}. Contact the Hotel Owner to restore access.`,
+        },
+        { status: 403 }
+      );
+      res.headers.set('Set-Cookie', clearSessionCookieHeader());
+      return res;
+    }
+
+    if (firestoreStaff.email && firestoreStaff.email !== identity.email) {
       return NextResponse.json(
-        { error: `Account ${normalizedEmail} is not authorized as active Charlees Hotel staff.` },
+        { error: 'Authenticated email does not match staff profile.' },
         { status: 403 }
       );
     }
 
+    // Enforce operational store status if already synced and suspended there
+    const existingStore =
+      (await getStaffUserByUid(identity.uid)) ||
+      (await getStaffUserByEmail(identity.email));
+
+    const effectivePermissions = sanitizePermissionsForRole(
+      firestoreStaff.role_slug,
+      firestoreStaff.permissions
+    );
+
+    const synced = await syncFirebaseStaffToOperationalStore({
+      uid: identity.uid,
+      email: identity.email,
+      fullName: firestoreStaff.full_name || identity.displayName || 'Charlees Staff',
+      phone: firestoreStaff.phone ?? existingStore?.phone ?? null,
+      roleSlug: firestoreStaff.role_slug,
+      department: firestoreStaff.department,
+      employmentStatus: 'active',
+      permissions: effectivePermissions,
+      actor: {
+        userId: identity.uid,
+        email: identity.email,
+        role: firestoreStaff.role_slug,
+      },
+    });
+
     const sessionData = {
-      userId: staffMatch?.user_id || fbUser.localId,
-      staffId: staffMatch?.id || `owner-${fbUser.localId}`,
-      email: normalizedEmail,
-      fullName: staffMatch?.full_name || fbUser.displayName || 'Charlees Hotel Owner',
-      role: (isBootstrappedOwner ? 'owner' : staffMatch!.role_slug) as
-        | 'owner'
-        | 'administrator'
-        | 'manager'
-        | 'receptionist'
-        | 'accountant'
-        | 'housekeeping',
+      userId: identity.uid,
+      staffId: synced.id,
+      email: identity.email,
+      fullName: synced.full_name,
+      role: synced.role_slug,
+      permissions: sanitizePermissionsForRole(synced.role_slug, synced.permissions),
     };
 
     const token = signSessionToken(sessionData);

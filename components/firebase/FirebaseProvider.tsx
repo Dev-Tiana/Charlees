@@ -10,8 +10,9 @@ import {
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   auth,
-  isBootstrappedOwnerEmail,
   isFirebaseConfigured,
+  sendStaffPasswordReset,
+  signInWithEmailPassword,
   signInWithGooglePopup,
   signOutFirebase,
   testConnection,
@@ -21,9 +22,10 @@ interface FirebaseContextValue {
   user: User | null;
   authReady: boolean;
   isConfigured: boolean;
-  isBootstrappedOwner: boolean;
   offlineError: string | null;
   signInWithGoogle: () => Promise<User | null>;
+  signInWithEmail: (email: string, password: string) => Promise<User | null>;
+  sendPasswordReset: (email: string) => Promise<void>;
   signOut: () => Promise<void>;
 }
 
@@ -31,9 +33,10 @@ const FirebaseContext = createContext<FirebaseContextValue>({
   user: null,
   authReady: false,
   isConfigured: isFirebaseConfigured,
-  isBootstrappedOwner: false,
   offlineError: null,
   signInWithGoogle: async () => null,
+  signInWithEmail: async () => null,
+  sendPasswordReset: async () => undefined,
   signOut: async () => undefined,
 });
 
@@ -62,13 +65,18 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  const isBootstrappedOwner = Boolean(
-    user?.emailVerified && isBootstrappedOwnerEmail(user.email)
-  );
-
   const handleGoogleSignIn = async () => {
     const cred = await signInWithGooglePopup();
     return cred.user ?? null;
+  };
+
+  const handleEmailSignIn = async (email: string, password: string) => {
+    const cred = await signInWithEmailPassword(email, password);
+    return cred.user ?? null;
+  };
+
+  const handlePasswordReset = async (email: string) => {
+    await sendStaffPasswordReset(email);
   };
 
   const handleSignOut = async () => {
@@ -81,9 +89,10 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
         user,
         authReady,
         isConfigured: isFirebaseConfigured,
-        isBootstrappedOwner,
         offlineError,
         signInWithGoogle: handleGoogleSignIn,
+        signInWithEmail: handleEmailSignIn,
+        sendPasswordReset: handlePasswordReset,
         signOut: handleSignOut,
       }}
     >

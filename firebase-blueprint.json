@@ -277,6 +277,7 @@
       "properties": {
         "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
         "user_id": { "type": "string", "maxLength": 128 },
+        "uid": { "type": "string", "maxLength": 128 },
         "email": { "type": "string", "format": "email", "maxLength": 254 },
         "full_name": { "type": "string", "maxLength": 150 },
         "phone": { "type": "string", "maxLength": 50 },
@@ -284,9 +285,22 @@
         "role_name": { "type": "string", "maxLength": 100 },
         "department": { "type": "string", "maxLength": 100 },
         "employment_status": { "type": "string", "enum": ["active", "suspended", "inactive"] },
-        "created_at": { "type": "string", "maxLength": 64 }
+        "permissions": { "type": "array" },
+        "created_at": { "type": "string", "maxLength": 64 },
+        "updated_at": { "type": "string", "maxLength": 64 }
       },
-      "required": ["id", "user_id", "email", "full_name", "role_slug", "employment_status", "created_at"]
+      "required": ["id", "user_id", "uid", "email", "full_name", "role_slug", "employment_status", "permissions", "created_at", "updated_at"]
+    },
+    "SystemBootstrap": {
+      "title": "SystemBootstrap",
+      "description": "One-time immutable lock confirming initial Owner initialization",
+      "type": "object",
+      "properties": {
+        "owner_initialized": { "type": "boolean" },
+        "owner_uid": { "type": "string", "maxLength": 128 },
+        "initialized_at": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["owner_initialized", "owner_uid", "initialized_at"]
     },
     "AdminMarker": {
       "title": "AdminMarker",
@@ -412,7 +426,8 @@
     "/maintenance_issues/{issueId}": { "schema": { "$ref": "MaintenanceIssue" }, "description": "Maintenance tickets" },
     "/notifications/{notificationId}": { "schema": { "$ref": "NotificationRecord" }, "description": "Operational notifications" },
     "/audit_logs/{logId}": { "schema": { "$ref": "AuditLog" }, "description": "Immutable operational audit trail" },
-    "/staff_users/{staffId}": { "schema": { "$ref": "StaffUser" }, "description": "Staff user accounts" },
+    "/staff_users/{staffId}": { "schema": { "$ref": "StaffUser" }, "description": "Authoritative Firebase UID-keyed staff identities and permissions" },
+    "/system_meta/{metaId}": { "schema": { "$ref": "SystemBootstrap" }, "description": "System bootstrap lock metadata" },
     "/admins/{adminUid}": { "schema": { "$ref": "AdminMarker" }, "description": "Verified administrator UIDs" },
     "/chat_conversations/{conversationId}": { "schema": { "$ref": "ChatConversation" }, "description": "Guest live chat threads" },
     "/chat_messages/{messageId}": { "schema": { "$ref": "ChatMessage" }, "description": "Guest live chat messages" },

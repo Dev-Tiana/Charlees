@@ -4,6 +4,31 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Loader2, ShieldCheck } from 'lucide-react';
+import {
+  registerOwnerWithEmailPassword,
+  signOutFirebase,
+  writeOwnerBootstrapToFirestore,
+} from '@/lib/firebase/client';
+
+function mapFirebaseSetupError(err: unknown): string {
+  const code = (err as { code?: string })?.code || '';
+  if (code === 'auth/email-already-in-use') {
+    return 'This email already exists in Firebase Authentication. Sign in at Staff Sign In instead.';
+  }
+  if (code === 'auth/weak-password') {
+    return 'Choose a stronger password (minimum 8 characters with letters and numbers).';
+  }
+  if (code === 'auth/invalid-email') {
+    return 'Enter a valid email address.';
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return 'Email/Password sign-in is not enabled yet in Firebase Console Authentication > Sign-in method.';
+  }
+  if (code === 'permission-denied') {
+    return 'Owner setup is already locked in Firestore or permission was denied.';
+  }
+  return err instanceof Error ? err.message : 'Initial Owner setup failed.';
+}
 
 export function AdminSetupClient({
   hasOwner,
@@ -28,10 +53,10 @@ export function AdminSetupClient({
             Charlees Operations
           </p>
           <h1 className="font-display text-3xl text-[#171614]">
-            Administrator Already Configured
+            Owner Already Configured
           </h1>
           <p className="text-sm text-[#5C574F] leading-relaxed">
-            The primary administrator account has already been initialized. Please proceed to the standard staff sign in portal.
+            The primary Hotel Owner account has already been initialized. Please proceed to the standard staff sign in portal.
           </p>
           <Link
             href="/admin"
@@ -48,26 +73,56 @@ export function AdminSetupClient({
     e.preventDefault();
     setSubmitting(true);
     setError('');
+
     try {
-      const res = await fetch('/api/auth/bootstrap', {
+      const preflightRes = await fetch('/api/auth/bootstrap', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          fullName: fullName.trim(),
-          email: email.trim(),
-          password,
+          action: 'preflight',
           passcode: passcode || undefined,
         }),
       });
-      const json = await res.json();
-      if (!res.ok) {
-        setError(json.error || 'Initial administrator setup failed.');
+      const preflightJson = await preflightRes.json().catch(() => ({}));
+      if (!preflightRes.ok) {
+        setError(preflightJson.error || 'Initial Owner setup is locked or setup key failed.');
         return;
       }
+
+      const cred = await registerOwnerWithEmailPassword(email, password, fullName);
+      try {
+        await writeOwnerBootstrapToFirestore({
+          uid: cred.user.uid,
+          email: cred.user.email || email.trim().toLowerCase(),
+          fullName: fullName.trim(),
+        });
+      } catch (fsErr) {
+        await cred.user.delete().catch(() => signOutFirebase().catch(() => undefined));
+        throw fsErr;
+      }
+
+      const idToken = await cred.user.getIdToken(true);
+      const completeRes = await fetch('/api/auth/bootstrap', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'complete',
+          idToken,
+          fullName: fullName.trim(),
+          passcode: passcode || undefined,
+        }),
+      });
+      const completeJson = await completeRes.json().catch(() => ({}));
+      if (!completeRes.ok) {
+        await signOutFirebase().catch(() => undefined);
+        setError(completeJson.error || 'Unable to finalize Owner session.');
+        return;
+      }
+
       router.push('/admin');
       router.refresh();
-    } catch {
-      setError('Network error during administrator setup.');
+    } catch (err) {
+      setError(mapFirebaseSetupError(err));
     } finally {
       setSubmitting(false);
     }
@@ -79,17 +134,17 @@ export function AdminSetupClient({
         <div className="space-y-2 border-b border-[#EFEAE0] pb-5">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold uppercase tracking-[0.2em] text-[#8C6822]">
-              Internal Initial Setup
+              Initial Setup
             </span>
             <Link href="/admin" className="text-xs text-[#5C574F] hover:text-[#171614]">
               Staff Sign In
             </Link>
           </div>
           <h1 className="font-display text-3xl text-[#171614]">
-            Register Primary Administrator
+            Register Hotel Owner
           </h1>
           <p className="text-xs text-[#5C574F] leading-relaxed">
-            One time internal setup for the initial Hotel Owner account. This page locks automatically once configured.
+            One-time Firebase Authentication setup for the primary Hotel Owner account. This page permanently locks once configured.
           </p>
         </div>
 
@@ -105,8 +160,10 @@ export function AdminSetupClient({
               id="setup-name"
               type="text"
               required
+              minLength={2}
               value={fullName}
               onChange={(e) => setFullName(e.target.value)}
+              placeholder="Chief Charles Okafor"
               className="w-full h-11 px-3 text-sm border border-[#D8D1C5] bg-[#FAF9F6] focus:outline-none focus:border-[#0D0D0E]"
             />
           </div>
@@ -116,14 +173,16 @@ export function AdminSetupClient({
               htmlFor="setup-email"
               className="block text-[11px] font-medium uppercase tracking-[0.16em] text-[#8C6822] mb-1.5"
             >
-              Administrator Email
+              Owner Email
             </label>
             <input
               id="setup-email"
               type="email"
               required
+              autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
+              placeholder="owner@charleeshotel.com"
               className="w-full h-11 px-3 text-sm border border-[#D8D1C5] bg-[#FAF9F6] focus:outline-none focus:border-[#0D0D0E]"
             />
           </div>
@@ -140,6 +199,7 @@ export function AdminSetupClient({
               type="password"
               required
               minLength={8}
+              autoComplete="new-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               className="w-full h-11 px-3 text-sm border border-[#D8D1C5] bg-[#FAF9F6] focus:outline-none focus:border-[#0D0D0E]"
@@ -181,7 +241,7 @@ export function AdminSetupClient({
             ) : (
               <ShieldCheck className="w-4 h-4" aria-hidden="true" />
             )}
-            <span>{submitting ? 'Creating Account...' : 'Create Owner Account'}</span>
+            <span>{submitting ? 'Creating Owner Account...' : 'Create Owner Account'}</span>
           </button>
         </form>
       </div>

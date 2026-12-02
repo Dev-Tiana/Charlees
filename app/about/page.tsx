@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { ArrowRight } from 'lucide-react';
 import { PublicShell } from '@/components/public/PublicShell';
 import { MediaFrame } from '@/components/public/MediaFrame';
+import { AboutHotelVideo } from '@/components/public/AboutHotelVideo';
 import { HotelDataService } from '@/lib/services/hotel-data-service';
 
 export const dynamic = 'force-dynamic';
@@ -72,6 +73,47 @@ export default async function AboutPage() {
             </div>
           </div>
         </div>
+
+        <section className="border-t border-[#E6E1D8] mt-14 pt-14">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
+            <div className="lg:col-span-4">
+              <div className="w-full max-w-[420px] mx-auto lg:max-w-none">
+                <AboutHotelVideo
+                  src="/media/property/charlees-about-hotel-tour.mp4"
+                  poster="/media/property/charlees-about-hotel-tour-poster.jpg"
+                  title="Charlees Hotel and Suites Courtyard and Swimming Pool Video"
+                />
+              </div>
+            </div>
+
+            <div className="lg:col-span-8 space-y-5">
+              <p className="text-xs uppercase tracking-[0.22em] text-[#8C6822]">
+                Hotel Walkthrough
+              </p>
+              <h2 className="font-display text-3xl sm:text-4xl font-normal tracking-tight text-[#171614] text-balance">
+                Inside Charlees Hotel and Suites, Abraka
+              </h2>
+              <p className="text-base leading-relaxed text-[#4A453E]">
+                Experience the private courtyard, outdoor swimming pool, shaded poolside seating, and evening atmosphere awaiting resident guests on Lawson Obi Street.
+              </p>
+              <div className="pt-2 flex flex-wrap gap-4">
+                <Link
+                  href="/book"
+                  className="inline-flex items-center gap-2 bg-[#0D0D0E] text-[#FAF9F6] px-6 py-3 text-xs font-medium uppercase tracking-[0.18em] hover:bg-[#26231F]"
+                >
+                  <span>Book Your Stay</span>
+                  <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                </Link>
+                <Link
+                  href="/facilities"
+                  className="inline-flex items-center gap-2 border border-[#D8D1C5] px-6 py-3 text-xs font-medium uppercase tracking-[0.18em] text-[#171614] hover:border-[#8C6822]"
+                >
+                  <span>Explore Facilities</span>
+                </Link>
+              </div>
+            </div>
+          </div>
+        </section>
       </main>
     </PublicShell>
   );

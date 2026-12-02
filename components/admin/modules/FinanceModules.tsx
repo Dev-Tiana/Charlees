@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { CancellationRecord, RefundRecord, RoleSlug } from '@/lib/types';
+import { CancellationRecord, PermissionCode, RefundRecord, RoleSlug } from '@/lib/types';
 import { formatLagosDateTime, formatNaira } from '@/lib/timezone';
 import { roleHasPermission } from '@/lib/auth/permissions';
 import { AdminSnapshotData } from '@/components/admin/admin-types';
@@ -9,13 +9,15 @@ import { AdminSnapshotData } from '@/components/admin/admin-types';
 export function PaymentsTransactionsModule({
   data,
   role,
+  permissions,
   onRefresh,
 }: {
   data: AdminSnapshotData;
   role: RoleSlug;
+  permissions?: PermissionCode[];
   onRefresh: () => Promise<void>;
 }) {
-  const canVerify = roleHasPermission(role, 'payments:verify');
+  const canVerify = roleHasPermission(role, 'payments:verify', permissions);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [methodFilter, setMethodFilter] = useState<'all' | 'online_paystack' | 'bank_transfer' | 'pos'>('all');
   const [search, setSearch] = useState('');
@@ -175,13 +177,15 @@ export function PaymentsTransactionsModule({
 export function BankTransferConfirmationsModule({
   data,
   role,
+  permissions,
   onRefresh,
 }: {
   data: AdminSnapshotData;
   role: RoleSlug;
+  permissions?: PermissionCode[];
   onRefresh: () => Promise<void>;
 }) {
-  const canVerify = roleHasPermission(role, 'payments:verify');
+  const canVerify = roleHasPermission(role, 'payments:verify', permissions);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [noteInputs, setNoteInputs] = useState<Record<string, string>>({});
   const [message, setMessage] = useState('');
@@ -327,13 +331,15 @@ export function BankTransferConfirmationsModule({
 export function CancellationRequestsModule({
   data,
   role,
+  permissions,
   onRefresh,
 }: {
   data: AdminSnapshotData;
   role: RoleSlug;
+  permissions?: PermissionCode[];
   onRefresh: () => Promise<void>;
 }) {
-  const canReview = roleHasPermission(role, 'cancellations:review');
+  const canReview = roleHasPermission(role, 'cancellations:review', permissions);
   const [filter, setFilter] = useState<'requested' | 'all'>('requested');
   const [decisionNotes, setDecisionNotes] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -516,14 +522,16 @@ export function CancellationRequestsModule({
 export function RefundManagementModule({
   data,
   role,
+  permissions,
   onRefresh,
 }: {
   data: AdminSnapshotData;
   role: RoleSlug;
+  permissions?: PermissionCode[];
   onRefresh: () => Promise<void>;
 }) {
-  const canApprove = roleHasPermission(role, 'refunds:approve');
-  const canProcess = roleHasPermission(role, 'refunds:process');
+  const canApprove = roleHasPermission(role, 'refunds:approve', permissions);
+  const canProcess = roleHasPermission(role, 'refunds:process', permissions);
   const [providerRefs, setProviderRefs] = useState<Record<string, string>>({});
   const [refundDates, setRefundDates] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
