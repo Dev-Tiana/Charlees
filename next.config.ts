@@ -1,10 +1,12 @@
 import type { NextConfig } from 'next';
+import { PHASE_DEVELOPMENT_SERVER } from 'next/constants';
 
-const nextConfig: NextConfig = {
-  reactStrictMode: true,
-  compress: true,
-  poweredByHeader: false,
-  distDir: '.next',
+export default function nextConfig(phase: string): NextConfig {
+  return {
+    reactStrictMode: true,
+    compress: true,
+    poweredByHeader: false,
+    distDir: phase === PHASE_DEVELOPMENT_SERVER ? '.next-dev' : '.next',
   eslint: {
     ignoreDuringBuilds: true,
   },
@@ -50,7 +52,6 @@ const nextConfig: NextConfig = {
       },
     ],
   },
-  transpilePackages: ['motion'],
-};
-
-export default nextConfig;
+    transpilePackages: ['motion'],
+  };
+}

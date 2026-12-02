@@ -2484,6 +2484,74 @@ export async function getStaffUsers(): Promise<StaffUser[]> {
   return db.staff_users.map((s) => sanitizeStaffUserRecord(s));
 }
 
+const VALID_ROLE_SLUGS = new Set<RoleSlug>([
+  'owner',
+  'administrator',
+  'manager',
+  'receptionist',
+  'accountant',
+  'housekeeping',
+]);
+
+const ROLE_DESCRIPTIONS: Record<RoleSlug, string> = {
+  owner: 'Full ownership control over all hotel operations, finance, and staff',
+  administrator: 'Full system administration and operational oversight',
+  manager: 'Daily hotel operations, reservations, refunds, and housekeeping oversight',
+  receptionist: 'Front desk reservations, check ins, check outs, and cash/transfer recording',
+  accountant: 'Payment verification, financial summaries, and refund reconciliation',
+  housekeeping: 'Room cleaning queue and inspection readiness updates',
+};
+
+async function resolveSupabaseRoleRow(
+  sb: NonNullable<ReturnType<typeof createSupabaseAdminClient>>,
+  roleSlug: RoleSlug
+): Promise<{ id: string; slug: string; name: string }> {
+  if (!VALID_ROLE_SLUGS.has(roleSlug)) {
+    throw new Error('Invalid staff role.');
+  }
+
+  const { data: existingRole, error: fetchErr } = await sb
+    .from('roles')
+    .select('id, slug, name')
+    .eq('slug', roleSlug)
+    .maybeSingle();
+
+  if (fetchErr) {
+    throw new Error(`Supabase roles lookup failed: ${fetchErr.message}`);
+  }
+  if (existingRole) {
+    return existingRole as { id: string; slug: string; name: string };
+  }
+
+  const { data: seededRole, error: seedErr } = await sb
+    .from('roles')
+    .upsert(
+      {
+        slug: roleSlug,
+        name: getRoleLabel(roleSlug),
+        description: ROLE_DESCRIPTIONS[roleSlug],
+      },
+      { onConflict: 'slug' }
+    )
+    .select('id, slug, name')
+    .single();
+
+  if (seedErr || !seededRole) {
+    throw new Error(
+      `Unable to resolve staff role '${roleSlug}': ${seedErr?.message || 'Role not found.'}`
+    );
+  }
+
+  return seededRole as { id: string; slug: string; name: string };
+}
+
+export async function ensureOwnerSetupReady(): Promise<void> {
+  if (isSupabaseConfigured()) {
+    const sb = createSupabaseAdminClient()!;
+    await resolveSupabaseRoleRow(sb, 'owner');
+  }
+}
+
 export async function syncFirebaseStaffToOperationalStore(params: {
   uid: string;
   email: string;
@@ -2496,6 +2564,10 @@ export async function syncFirebaseStaffToOperationalStore(params: {
   actor?: { userId?: string; email?: string; role?: RoleSlug };
   action?: string;
 }): Promise<StaffUser> {
+  if (!VALID_ROLE_SLUGS.has(params.roleSlug)) {
+    throw new Error('Invalid staff role.');
+  }
+
   const nowIso = new Date().toISOString();
   const normalizedEmail = params.email.trim().toLowerCase();
   const sanitizedPermissions = sanitizePermissionsForRole(params.roleSlug, params.permissions);
@@ -2505,12 +2577,7 @@ export async function syncFirebaseStaffToOperationalStore(params: {
   if (isSupabaseConfigured()) {
     const sb = createSupabaseAdminClient()!;
     const actorIds = await resolveActorUuids(sb, params.actor);
-    const { data: role } = await sb
-      .from('roles')
-      .select('id, slug, name')
-      .eq('slug', params.roleSlug)
-      .single();
-    if (!role) throw new Error('Invalid staff role.');
+    const role = await resolveSupabaseRoleRow(sb, params.roleSlug);
 
     // Locate existing user by firebase_uid (if migrated) or email
     let existingUser: { id: string; email: string; full_name: string; phone?: string | null } | null = null;
@@ -2743,6 +2810,9 @@ export async function updateStaffMemberInStore(params: {
   actor: { userId: string; staffId?: string; email: string; role: RoleSlug };
 }): Promise<StaffUser> {
   const nowIso = new Date().toISOString();
+  if (params.roleSlug !== undefined && !VALID_ROLE_SLUGS.has(params.roleSlug)) {
+    throw new Error('Invalid staff role.');
+  }
 
   if (isSupabaseConfigured()) {
     const sb = createSupabaseAdminClient()!;
@@ -2757,6 +2827,9 @@ export async function updateStaffMemberInStore(params: {
     }
 
     const nextRole = params.roleSlug ?? existing.role_slug;
+    if (!VALID_ROLE_SLUGS.has(nextRole)) {
+      throw new Error('Invalid staff role.');
+    }
     const nextStatus = params.employmentStatus ?? existing.employment_status;
     const nextPermissions = sanitizePermissionsForRole(
       nextRole,
@@ -2770,12 +2843,7 @@ export async function updateStaffMemberInStore(params: {
       .maybeSingle();
     if (!staffRecord) throw new Error('Staff account not found.');
 
-    const { data: roleRow } = await sb
-      .from('roles')
-      .select('id, slug, name')
-      .eq('slug', nextRole)
-      .single();
-    if (!roleRow) throw new Error('Invalid staff role.');
+    const roleRow = await resolveSupabaseRoleRow(sb, nextRole);
 
     if (params.fullName !== undefined || params.phone !== undefined || params.employmentStatus !== undefined) {
       await sb

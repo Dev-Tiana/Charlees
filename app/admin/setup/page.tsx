@@ -11,7 +11,7 @@ export const metadata: Metadata = {
 
 export default async function AdminSetupPage() {
   const ownerExists = await hasOwnerAccount();
-  const requiresServerPasscode = Boolean(process.env.ADMIN_BOOTSTRAP_PASSCODE);
+  const requiresServerPasscode = Boolean(process.env.ADMIN_BOOTSTRAP_PASSCODE?.trim());
 
   return (
     <AdminSetupClient

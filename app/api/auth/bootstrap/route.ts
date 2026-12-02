@@ -8,6 +8,7 @@ import {
 } from '@/lib/auth/session';
 import { getPermissionsForRole } from '@/lib/auth/permissions';
 import {
+  ensureOwnerSetupReady,
   getStaffUsers,
   syncFirebaseStaffToOperationalStore,
 } from '@/lib/db/store';
@@ -52,6 +53,7 @@ export async function POST(req: NextRequest) {
           { status: 403 }
         );
       }
+      await ensureOwnerSetupReady();
       return NextResponse.json({ ok: true });
     }
 
@@ -100,7 +102,8 @@ export async function POST(req: NextRequest) {
     if (
       !firestoreOwner ||
       firestoreOwner.role_slug !== 'owner' ||
-      firestoreOwner.employment_status !== 'active'
+      firestoreOwner.employment_status !== 'active' ||
+      (firestoreOwner.email && firestoreOwner.email !== identity.email)
     ) {
       return NextResponse.json(
         { error: 'Firestore Owner profile verification failed.' },
