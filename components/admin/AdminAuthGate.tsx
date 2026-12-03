@@ -2,8 +2,9 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { Loader2, Lock, MailCheck, ShieldCheck } from 'lucide-react';
+import { Eye, EyeOff, Loader2, Lock, MailCheck, ShieldCheck } from 'lucide-react';
 import { PermissionCode, RoleSlug } from '@/lib/types';
+import type { StaffAuthMode } from '@/lib/auth/mode';
 import { AdminWorkspace } from '@/components/admin/AdminWorkspace';
 import { AdminSnapshotData } from '@/components/admin/admin-types';
 import { useFirebase } from '@/components/firebase/FirebaseProvider';
@@ -24,6 +25,8 @@ interface AdminAuthGateProps {
   initialStorageMode: 'supabase_live' | 'preview_runtime';
   initialSnapshot: AdminSnapshotData | null;
   isDevelopmentMode?: boolean;
+  authMode?: StaffAuthMode;
+  tempOwnerConfigured?: boolean;
 }
 
 function mapFirebaseLoginError(err: unknown): string {
@@ -56,6 +59,8 @@ export function AdminAuthGate({
   initialStorageMode,
   initialSnapshot,
   isDevelopmentMode = false,
+  authMode = 'temporary_password',
+  tempOwnerConfigured = false,
 }: AdminAuthGateProps) {
   const {
     isConfigured: firebaseConfigured,
@@ -65,10 +70,13 @@ export function AdminAuthGate({
     signOut: signOutFirebase,
   } = useFirebase();
 
+  const isTempPasswordMode = authMode === 'temporary_password';
+
   const [session, setSession] = useState<StaffSessionClient | null>(initialSession);
   const [snapshot, setSnapshot] = useState<AdminSnapshotData | null>(initialSnapshot);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [resetMode, setResetMode] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -102,6 +110,25 @@ export function AdminAuthGate({
     setError('');
     setNotice('');
     try {
+      if (isTempPasswordMode) {
+        const res = await fetch('/api/auth/password-login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: email.trim(),
+            password,
+          }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setError(json.error || 'Invalid email address or password.');
+          return;
+        }
+        setSnapshot(null);
+        setSession(json.session as StaffSessionClient);
+        return;
+      }
+
       const fbUser = await signInWithEmail(email.trim(), password);
       if (!fbUser) {
         setError('Unable to complete Firebase Email/Password authentication.');
@@ -110,8 +137,12 @@ export function AdminAuthGate({
       const idToken = await fbUser.getIdToken(true);
       await exchangeFirebaseTokenForSession(idToken);
     } catch (err) {
-      await signOutFirebase().catch(() => undefined);
-      setError(mapFirebaseLoginError(err));
+      if (!isTempPasswordMode) {
+        await signOutFirebase().catch(() => undefined);
+        setError(mapFirebaseLoginError(err));
+      } else {
+        setError(err instanceof Error ? err.message : 'Unable to sign in. Please try again.');
+      }
     } finally {
       setSubmitting(false);
     }
@@ -119,6 +150,7 @@ export function AdminAuthGate({
 
   const handlePasswordReset = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isTempPasswordMode) return;
     if (!email.trim()) {
       setError('Enter your staff email address to receive a password reset link.');
       return;
@@ -140,6 +172,7 @@ export function AdminAuthGate({
   };
 
   const handleGoogleFirebaseLogin = async () => {
+    if (isTempPasswordMode) return;
     setGoogleBusy(true);
     setError('');
     setNotice('');
@@ -178,6 +211,7 @@ export function AdminAuthGate({
         storageMode={initialStorageMode}
         initialSnapshot={snapshot}
         isDevelopmentMode={isDevelopmentMode}
+        authMode={authMode}
         onLogout={handleLogout}
       />
     );
@@ -197,16 +231,28 @@ export function AdminAuthGate({
               </Link>
             </div>
             <h1 className="font-display text-3xl font-normal text-[#171614]">
-              {resetMode ? 'Reset Staff Password' : 'Staff Sign In'}
+              {!isTempPasswordMode && resetMode ? 'Reset Staff Password' : 'Staff Sign In'}
             </h1>
             <p className="text-xs leading-relaxed text-[#5C574F]">
-              {resetMode
-                ? 'Enter your authorized staff email address to receive a Firebase password reset link.'
-                : 'Sign in with your authorized Charlees Hotel staff email and password or pre-registered Google account.'}
+              {isTempPasswordMode
+                ? 'Sign in with your authorized Charlees Hotel Owner or staff email and password.'
+                : resetMode
+                  ? 'Enter your authorized staff email address to receive a Firebase password reset link.'
+                  : 'Sign in with your authorized Charlees Hotel staff email and password or pre-registered Google account.'}
             </p>
           </div>
 
-          {!resetMode && firebaseConfigured ? (
+          {isTempPasswordMode && !tempOwnerConfigured && !initialHasOwner ? (
+            <div className="text-xs bg-[#FAF8F4] border border-[#E6D7B8] text-[#5C4924] p-3.5 leading-relaxed">
+              Owner credentials are not yet configured on this server. Set{' '}
+              <span className="font-mono font-semibold">TEMP_OWNER_EMAIL</span>,{' '}
+              <span className="font-mono font-semibold">TEMP_OWNER_PASSWORD</span>, and{' '}
+              <span className="font-mono font-semibold">AUTH_SESSION_SECRET</span> in Vercel
+              Environment Variables, then redeploy to sign in as Owner.
+            </div>
+          ) : null}
+
+          {!isTempPasswordMode && !resetMode && firebaseConfigured ? (
             <div className="space-y-3 border-b border-[#EFEAE0] pb-5">
               <button
                 type="button"
@@ -227,7 +273,10 @@ export function AdminAuthGate({
             </div>
           ) : null}
 
-          <form onSubmit={resetMode ? handlePasswordReset : handleEmailLogin} className="space-y-4">
+          <form
+            onSubmit={!isTempPasswordMode && resetMode ? handlePasswordReset : handleEmailLogin}
+            className="space-y-4"
+          >
             <div>
               <label
                 htmlFor="auth-email"
@@ -247,7 +296,7 @@ export function AdminAuthGate({
               />
             </div>
 
-            {!resetMode ? (
+            {isTempPasswordMode || !resetMode ? (
               <div>
                 <div className="flex items-center justify-between mb-1.5">
                   <label
@@ -256,27 +305,43 @@ export function AdminAuthGate({
                   >
                     Password
                   </label>
+                  {!isTempPasswordMode ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setResetMode(true);
+                        setError('');
+                        setNotice('');
+                      }}
+                      className="text-[11px] text-[#8C6822] hover:text-[#171614] underline"
+                    >
+                      Forgot password?
+                    </button>
+                  ) : null}
+                </div>
+                <div className="relative">
+                  <input
+                    id="auth-pass"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="w-full h-11 pl-3 pr-10 text-sm border border-[#D8D1C5] bg-[#FAF9F6] text-[#171614] focus:outline-none focus:border-[#0D0D0E]"
+                  />
                   <button
                     type="button"
-                    onClick={() => {
-                      setResetMode(true);
-                      setError('');
-                      setNotice('');
-                    }}
-                    className="text-[11px] text-[#8C6822] hover:text-[#171614] underline"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    className="absolute inset-y-0 right-0 px-3 inline-flex items-center text-[#5C574F] hover:text-[#171614]"
                   >
-                    Forgot password?
+                    {showPassword ? (
+                      <EyeOff className="w-4 h-4" aria-hidden="true" />
+                    ) : (
+                      <Eye className="w-4 h-4" aria-hidden="true" />
+                    )}
                   </button>
                 </div>
-                <input
-                  id="auth-pass"
-                  type="password"
-                  autoComplete="current-password"
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="w-full h-11 px-3 text-sm border border-[#D8D1C5] bg-[#FAF9F6] text-[#171614] focus:outline-none focus:border-[#0D0D0E]"
-                />
               </div>
             ) : null}
 
@@ -297,28 +362,28 @@ export function AdminAuthGate({
 
             <button
               type="submit"
-              disabled={submitting || !firebaseConfigured}
+              disabled={submitting || (!isTempPasswordMode && !firebaseConfigured)}
               className="w-full h-11 inline-flex items-center justify-center gap-2 bg-[#0D0D0E] text-[#FAF9F6] text-xs font-medium uppercase tracking-[0.18em] hover:bg-[#26231F] disabled:opacity-60 transition-colors"
             >
               {submitting ? (
                 <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-              ) : resetMode ? (
+              ) : !isTempPasswordMode && resetMode ? (
                 <MailCheck className="w-4 h-4" aria-hidden="true" />
               ) : (
                 <Lock className="w-4 h-4" aria-hidden="true" />
               )}
               <span>
                 {submitting
-                  ? resetMode
+                  ? !isTempPasswordMode && resetMode
                     ? 'Sending Reset Link...'
                     : 'Signing In...'
-                  : resetMode
+                  : !isTempPasswordMode && resetMode
                     ? 'Send Reset Link'
                     : 'Sign In'}
               </span>
             </button>
 
-            {resetMode ? (
+            {!isTempPasswordMode && resetMode ? (
               <button
                 type="button"
                 onClick={() => {
@@ -333,13 +398,21 @@ export function AdminAuthGate({
             ) : null}
           </form>
 
+          {isTempPasswordMode ? (
+            <p className="text-[11px] text-[#6B6459] leading-relaxed">
+              Need a staff password reset? Contact the Hotel Owner to issue a new temporary password in Staff Management.
+            </p>
+          ) : null}
+
           <div className="border-t border-[#EFEAE0] pt-4 flex items-center justify-between text-[11px] text-[#6B6459]">
             <span>
-              {firebaseConfigured
-                ? `Firebase Auth · ${firebaseConfig.projectId}`
-                : 'Firebase Configuration Unavailable'}
+              {isTempPasswordMode
+                ? 'Server Password Auth · HTTP-Only Session'
+                : firebaseConfigured
+                  ? `Firebase Auth · ${firebaseConfig.projectId}`
+                  : 'Firebase Configuration Unavailable'}
             </span>
-            {!initialHasOwner ? (
+            {!isTempPasswordMode && !initialHasOwner ? (
               <Link
                 href="/admin/setup"
                 className="text-[#8C6822] hover:text-[#171614] underline"

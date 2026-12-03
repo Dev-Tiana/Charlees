@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { getStaffAuthMode } from '@/lib/auth/mode';
 import {
   buildSessionCookieHeader,
   clearSessionCookieHeader,
   hasOwnerAccount,
   signSessionToken,
 } from '@/lib/auth/session';
-import { getPermissionsForRole } from '@/lib/auth/permissions';
+import { getPermissionsForRole, normalizeRoleSlug } from '@/lib/auth/permissions';
 import {
   ensureOwnerSetupReady,
   getStaffUsers,
@@ -31,6 +32,15 @@ const completeSchema = z.object({
 });
 
 export async function POST(req: NextRequest) {
+  if (getStaffAuthMode() !== 'firebase') {
+    return NextResponse.json(
+      {
+        error:
+          'Firebase Owner registration is temporarily deactivated. Configure TEMP_OWNER_EMAIL and TEMP_OWNER_PASSWORD on the server and sign in at Staff Sign In.',
+      },
+      { status: 403 }
+    );
+  }
   try {
     const body = await req.json();
     const requiredPasscode = process.env.ADMIN_BOOTSTRAP_PASSCODE?.trim();
@@ -99,9 +109,10 @@ export async function POST(req: NextRequest) {
       identity.uid,
       parsed.data.idToken
     );
+    const normalizedOwnerRole = normalizeRoleSlug(firestoreOwner?.role_slug);
     if (
       !firestoreOwner ||
-      firestoreOwner.role_slug !== 'owner' ||
+      normalizedOwnerRole !== 'owner' ||
       firestoreOwner.employment_status !== 'active' ||
       (firestoreOwner.email && firestoreOwner.email !== identity.email)
     ) {

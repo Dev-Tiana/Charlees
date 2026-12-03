@@ -1,9 +1,11 @@
 import type { Metadata } from 'next';
 import { AdminAuthGate } from '@/components/admin/AdminAuthGate';
 import { AdminSnapshotData } from '@/components/admin/admin-types';
+import { getStaffAuthMode, isTempOwnerConfigured } from '@/lib/auth/mode';
 import {
   getCurrentStaffSession,
   hasOwnerAccount,
+  sanitizeSessionForClient,
   scopeAdminSnapshotForSession,
 } from '@/lib/auth/session';
 import { HotelDataService } from '@/lib/services/hotel-data-service';
@@ -36,14 +38,18 @@ export default async function AdminPage() {
 
   const storageMode = HotelDataService.getStorageMode();
   const isDevelopmentMode = HotelDataService.isDevelopmentMockMode();
+  const authMode = getStaffAuthMode();
+  const tempOwnerConfigured = isTempOwnerConfigured();
 
   return (
     <AdminAuthGate
-      initialSession={session}
+      initialSession={sanitizeSessionForClient(session)}
       initialHasOwner={ownerExists}
       initialStorageMode={storageMode}
       initialSnapshot={initialSnapshot}
       isDevelopmentMode={isDevelopmentMode}
+      authMode={authMode}
+      tempOwnerConfigured={tempOwnerConfigured}
     />
   );
 }

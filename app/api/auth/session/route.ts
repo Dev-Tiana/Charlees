@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { getStaffAuthMode, isTempOwnerConfigured } from '@/lib/auth/mode';
 import {
   SESSION_COOKIE_NAME,
   clearSessionCookieHeader,
   getCurrentStaffSession,
   hasOwnerAccount,
+  sanitizeSessionForClient,
 } from '@/lib/auth/session';
 import { getStorageMode } from '@/lib/db/store';
 
@@ -14,9 +16,11 @@ export async function GET(req: NextRequest) {
 
   const res = NextResponse.json({
     authenticated: Boolean(session),
-    session,
+    session: sanitizeSessionForClient(session),
     needsBootstrap: !ownerExists,
     storageMode: getStorageMode(),
+    authMode: getStaffAuthMode(),
+    tempOwnerConfigured: isTempOwnerConfigured(),
   });
 
   if (hasStaleCookie) {

@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import type { StaffSessionClient } from '@/components/admin/AdminAuthGate';
 import type { AdminSnapshotData } from '@/components/admin/admin-types';
+import type { StaffAuthMode } from '@/lib/auth/mode';
 import { getRoleLabel, roleHasPermission, type PermissionCode } from '@/lib/auth/permissions';
 import { firebaseConfig } from '@/lib/firebase/client';
 
@@ -182,12 +183,14 @@ export function AdminWorkspace({
   storageMode,
   initialSnapshot = null,
   isDevelopmentMode = false,
+  authMode = 'temporary_password',
   onLogout,
 }: {
   session: StaffSessionClient;
   storageMode: 'supabase_live' | 'preview_runtime';
   initialSnapshot?: AdminSnapshotData | null;
   isDevelopmentMode?: boolean;
+  authMode?: StaffAuthMode;
   onLogout: () => void;
 }) {
   const [activeTab, setActiveTab] = useState('overview');
@@ -375,9 +378,18 @@ export function AdminWorkspace({
             <div className="flex items-center gap-2 min-w-0">
               <Info className="w-3.5 h-3.5 text-[#D6B46A] shrink-0" aria-hidden="true" />
               <span className="truncate">
-                <strong className="text-[#D6B46A] font-medium">Firebase Connected:</strong>{' '}
-                Project <span className="font-mono">{firebaseConfig.projectId}</span> active with
-                local operational fallback.
+                {authMode === 'firebase' ? (
+                  <>
+                    <strong className="text-[#D6B46A] font-medium">Firebase Connected:</strong>{' '}
+                    Project <span className="font-mono">{firebaseConfig.projectId}</span> active
+                    with local operational fallback.
+                  </>
+                ) : (
+                  <>
+                    <strong className="text-[#D6B46A] font-medium">Preview Operational Storage:</strong>{' '}
+                    Local operational runtime active (staff password login enabled).
+                  </>
+                )}
               </span>
             </div>
 
@@ -422,7 +434,9 @@ export function AdminWorkspace({
             <span className="hidden lg:inline text-[11px] font-mono text-[#6B6459]">
               {storageMode === 'supabase_live'
                 ? 'Supabase Live'
-                : `Firebase (${firebaseConfig.projectId})`}
+                : authMode === 'firebase'
+                  ? `Firebase (${firebaseConfig.projectId})`
+                  : 'Local Runtime Store'}
             </span>
             <button
               type="button"
@@ -588,6 +602,7 @@ export function AdminWorkspace({
                   role={session.role}
                   permissions={session.permissions}
                   currentUserId={session.userId}
+                  authMode={authMode}
                   onRefresh={fetchSnapshot}
                 />
               )}

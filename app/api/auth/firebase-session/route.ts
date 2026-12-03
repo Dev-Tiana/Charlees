@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { getStaffAuthMode } from '@/lib/auth/mode';
 import {
   buildSessionCookieHeader,
   clearSessionCookieHeader,
@@ -21,6 +22,14 @@ const schema = z.object({
 });
 
 export async function POST(req: NextRequest) {
+  if (getStaffAuthMode() !== 'firebase') {
+    const res = NextResponse.json(
+      { error: 'Firebase staff login is temporarily deactivated. Use staff email and password sign-in.' },
+      { status: 403 }
+    );
+    res.headers.set('Set-Cookie', clearSessionCookieHeader());
+    return res;
+  }
   try {
     const body = await req.json();
     const parsed = schema.safeParse(body);

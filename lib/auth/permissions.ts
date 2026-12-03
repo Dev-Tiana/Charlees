@@ -189,3 +189,18 @@ export function getRoleLabel(role: RoleSlug): string {
   };
   return labels[role] || role;
 }
+
+const CANONICAL_ROLE_SLUGS: ReadonlySet<RoleSlug> = new Set<RoleSlug>([
+  'owner',
+  'administrator',
+  'manager',
+  'receptionist',
+  'accountant',
+  'housekeeping',
+]);
+
+export function normalizeRoleSlug(value: unknown): RoleSlug | null {
+  if (typeof value !== 'string') return null;
+  const normalized = value.trim().toLowerCase() as RoleSlug;
+  return CANONICAL_ROLE_SLUGS.has(normalized) ? normalized : null;
+}

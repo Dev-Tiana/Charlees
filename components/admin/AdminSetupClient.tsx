@@ -4,6 +4,7 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Loader2, ShieldCheck } from 'lucide-react';
+import type { StaffAuthMode } from '@/lib/auth/mode';
 import {
   registerOwnerWithEmailPassword,
   signOutFirebase,
@@ -33,9 +34,13 @@ function mapFirebaseSetupError(err: unknown): string {
 export function AdminSetupClient({
   hasOwner,
   requiresServerPasscode,
+  authMode = 'temporary_password',
+  tempOwnerConfigured = false,
 }: {
   hasOwner: boolean;
   requiresServerPasscode: boolean;
+  authMode?: StaffAuthMode;
+  tempOwnerConfigured?: boolean;
 }) {
   const router = useRouter();
   const [fullName, setFullName] = useState('');
@@ -44,6 +49,32 @@ export function AdminSetupClient({
   const [passcode, setPasscode] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  if (authMode === 'temporary_password') {
+    return (
+      <div className="min-h-screen bg-[#F2EFE9] flex items-center justify-center px-4 py-12 font-sans">
+        <div className="w-full max-w-md bg-white border border-[#E6E1D8] p-8 sm:p-10 space-y-5">
+          <p className="text-[11px] uppercase tracking-[0.2em] text-[#8C6822] font-semibold">
+            Charlees Operations
+          </p>
+          <h1 className="font-display text-3xl text-[#171614]">
+            Environment-Configured Owner Login Active
+          </h1>
+          <p className="text-sm text-[#5C574F] leading-relaxed">
+            {tempOwnerConfigured
+              ? 'Firebase Owner registration is temporarily paused. Sign in directly at Staff Sign In using your server-configured Owner email and password.'
+              : 'Firebase Owner registration is temporarily paused. Set TEMP_OWNER_EMAIL, TEMP_OWNER_PASSWORD, and AUTH_SESSION_SECRET in your Vercel environment variables, redeploy, and sign in at Staff Sign In.'}
+          </p>
+          <Link
+            href="/admin"
+            className="w-full h-11 inline-flex items-center justify-center bg-[#0D0D0E] text-[#FAF9F6] text-xs font-medium uppercase tracking-[0.18em] hover:bg-[#26231F]"
+          >
+            Go to Staff Sign In
+          </Link>
+        </div>
+      </div>
+    );
+  }
 
   if (hasOwner) {
     return (

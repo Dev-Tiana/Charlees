@@ -39,7 +39,27 @@ import {
   datesOverlap,
 } from '@/lib/timezone';
 import { createSupabaseAdminClient, isSupabaseConfigured } from '@/lib/supabase/server';
-import { getRoleLabel, sanitizePermissionsForRole } from '@/lib/auth/permissions';
+import {
+  ALL_PERMISSION_CODES,
+  getRoleLabel,
+  normalizeRoleSlug,
+  sanitizePermissionsForRole,
+} from '@/lib/auth/permissions';
+import {
+  getCredentialFingerprint,
+  getStaffAuthMode,
+  getTempOwnerEnvConfig,
+} from '@/lib/auth/mode';
+import {
+  hashPassword,
+  simulatePasswordVerifyTiming,
+  timingSafeStringEquals,
+  verifyPassword,
+} from '@/lib/auth/password';
+import {
+  LOGIN_RATE_LIMIT_MAX_EMAIL,
+  LOGIN_RATE_LIMIT_WINDOW_MS,
+} from '@/lib/auth/rate-limit';
 import { fetchBootstrapMetaFromFirestore } from '@/lib/firebase/server-auth';
 
 interface RuntimeDatabase {
@@ -374,7 +394,7 @@ function normalizeRuntimeDb(parsed: RuntimeDatabase): { db: RuntimeDatabase; dir
         s.password_hash = null;
         dirty = true;
       }
-      if (s.password_hash) {
+      if (s.password_hash && !s.password_hash.startsWith('scrypt$')) {
         s.password_hash = null;
         dirty = true;
       }
@@ -2402,11 +2422,20 @@ export async function getStaffUserByUid(uid: string): Promise<StaffUser | null> 
 }
 
 export async function hasActiveOwnerAccount(): Promise<boolean> {
-  try {
-    const meta = await fetchBootstrapMetaFromFirestore();
-    return meta.ownerInitialized;
-  } catch {
-    // Fall back to operational DB check only if Firestore metadata lookup is unreachable
+  const authMode = getStaffAuthMode();
+  if (authMode === 'temporary_password' && getTempOwnerEnvConfig() !== null) {
+    return true;
+  }
+
+  if (authMode === 'firebase') {
+    try {
+      const meta = await fetchBootstrapMetaFromFirestore();
+      if (meta.ownerInitialized) {
+        return true;
+      }
+    } catch {
+      // Fall back to operational DB check if Firestore metadata lookup is unreachable
+    }
   }
 
   if (isSupabaseConfigured()) {
@@ -2414,7 +2443,7 @@ export async function hasActiveOwnerAccount(): Promise<boolean> {
     const { data: ownerRole, error: roleErr } = await sb
       .from('roles')
       .select('id')
-      .eq('slug', 'owner')
+      .ilike('slug', 'owner')
       .maybeSingle();
     if (roleErr) {
       throw new Error(`Supabase roles check failed: ${roleErr.message}`);
@@ -2504,16 +2533,17 @@ const ROLE_DESCRIPTIONS: Record<RoleSlug, string> = {
 
 async function resolveSupabaseRoleRow(
   sb: NonNullable<ReturnType<typeof createSupabaseAdminClient>>,
-  roleSlug: RoleSlug
+  roleSlug: RoleSlug | string
 ): Promise<{ id: string; slug: string; name: string }> {
-  if (!VALID_ROLE_SLUGS.has(roleSlug)) {
+  const normalizedRole = normalizeRoleSlug(roleSlug);
+  if (!normalizedRole || !VALID_ROLE_SLUGS.has(normalizedRole)) {
     throw new Error('Invalid staff role.');
   }
 
   const { data: existingRole, error: fetchErr } = await sb
     .from('roles')
     .select('id, slug, name')
-    .eq('slug', roleSlug)
+    .eq('slug', normalizedRole)
     .maybeSingle();
 
   if (fetchErr) {
@@ -2523,13 +2553,23 @@ async function resolveSupabaseRoleRow(
     return existingRole as { id: string; slug: string; name: string };
   }
 
+  const { data: ilikeRole } = await sb
+    .from('roles')
+    .select('id, slug, name')
+    .ilike('slug', normalizedRole)
+    .limit(1)
+    .maybeSingle();
+  if (ilikeRole) {
+    return ilikeRole as { id: string; slug: string; name: string };
+  }
+
   const { data: seededRole, error: seedErr } = await sb
     .from('roles')
     .upsert(
       {
-        slug: roleSlug,
-        name: getRoleLabel(roleSlug),
-        description: ROLE_DESCRIPTIONS[roleSlug],
+        slug: normalizedRole,
+        name: getRoleLabel(normalizedRole),
+        description: ROLE_DESCRIPTIONS[normalizedRole],
       },
       { onConflict: 'slug' }
     )
@@ -2538,7 +2578,7 @@ async function resolveSupabaseRoleRow(
 
   if (seedErr || !seededRole) {
     throw new Error(
-      `Unable to resolve staff role '${roleSlug}': ${seedErr?.message || 'Role not found.'}`
+      `Unable to resolve staff role '${normalizedRole}': ${seedErr?.message || 'Role not found.'}`
     );
   }
 
@@ -2564,9 +2604,11 @@ export async function syncFirebaseStaffToOperationalStore(params: {
   actor?: { userId?: string; email?: string; role?: RoleSlug };
   action?: string;
 }): Promise<StaffUser> {
-  if (!VALID_ROLE_SLUGS.has(params.roleSlug)) {
+  const normalizedRole = normalizeRoleSlug(params.roleSlug);
+  if (!normalizedRole || !VALID_ROLE_SLUGS.has(normalizedRole)) {
     throw new Error('Invalid staff role.');
   }
+  params = { ...params, roleSlug: normalizedRole };
 
   const nowIso = new Date().toISOString();
   const normalizedEmail = params.email.trim().toLowerCase();
@@ -2807,11 +2849,17 @@ export async function updateStaffMemberInStore(params: {
   roleSlug?: RoleSlug;
   employmentStatus?: StaffUser['employment_status'];
   permissions?: PermissionCode[] | null;
+  passwordHash?: string | null;
   actor: { userId: string; staffId?: string; email: string; role: RoleSlug };
 }): Promise<StaffUser> {
   const nowIso = new Date().toISOString();
-  if (params.roleSlug !== undefined && !VALID_ROLE_SLUGS.has(params.roleSlug)) {
-    throw new Error('Invalid staff role.');
+  let requestedRole: RoleSlug | undefined;
+  if (params.roleSlug !== undefined) {
+    const normalized = normalizeRoleSlug(params.roleSlug);
+    if (!normalized || !VALID_ROLE_SLUGS.has(normalized)) {
+      throw new Error('Invalid staff role.');
+    }
+    requestedRole = normalized;
   }
 
   if (isSupabaseConfigured()) {
@@ -2826,7 +2874,7 @@ export async function updateStaffMemberInStore(params: {
       throw new Error('Staff account not found.');
     }
 
-    const nextRole = params.roleSlug ?? existing.role_slug;
+    const nextRole = requestedRole ?? normalizeRoleSlug(existing.role_slug) ?? existing.role_slug;
     if (!VALID_ROLE_SLUGS.has(nextRole)) {
       throw new Error('Invalid staff role.');
     }
@@ -2845,16 +2893,25 @@ export async function updateStaffMemberInStore(params: {
 
     const roleRow = await resolveSupabaseRoleRow(sb, nextRole);
 
-    if (params.fullName !== undefined || params.phone !== undefined || params.employmentStatus !== undefined) {
-      await sb
+    if (
+      params.fullName !== undefined ||
+      params.phone !== undefined ||
+      params.employmentStatus !== undefined ||
+      params.passwordHash !== undefined
+    ) {
+      const { error: uUpdErr } = await sb
         .from('users')
         .update({
           ...(params.fullName !== undefined ? { full_name: params.fullName } : {}),
           ...(params.phone !== undefined ? { phone: params.phone } : {}),
+          ...(params.passwordHash !== undefined ? { password_hash: params.passwordHash } : {}),
           is_active: nextStatus === 'active',
           updated_at: nowIso,
         })
         .eq('id', staffRecord.user_id);
+      if (uUpdErr) {
+        throw new Error(`Unable to update user credentials: ${uUpdErr.message}`);
+      }
     }
 
     const { error: updErr } = await sb
@@ -2883,20 +2940,24 @@ export async function updateStaffMemberInStore(params: {
       }
     }
 
+    const action = params.passwordHash
+      ? 'staff.password_reset'
+      : params.employmentStatus && params.employmentStatus !== existing.employment_status
+        ? 'staff.status_updated'
+        : 'staff.updated';
+
     await sb.from('audit_logs').insert({
       actor_user_id: actorIds.userId,
       actor_email: params.actor.email,
       actor_role: params.actor.role,
-      action:
-        params.employmentStatus && params.employmentStatus !== existing.employment_status
-          ? 'staff.status_updated'
-          : 'staff.updated',
+      action,
       entity_type: 'staff',
       entity_id: staffRecord.id as string,
       details: {
         target_email: existing.email,
         role: nextRole,
         employment_status: nextStatus,
+        password_updated: Boolean(params.passwordHash),
       },
     });
 
@@ -2923,7 +2984,7 @@ export async function updateStaffMemberInStore(params: {
     }
 
     const current = db.staff_users[idx];
-    const nextRole = params.roleSlug ?? current.role_slug;
+    const nextRole = requestedRole ?? current.role_slug;
     const nextStatus = params.employmentStatus ?? current.employment_status;
     const nextPermissions = sanitizePermissionsForRole(
       nextRole,
@@ -2939,26 +3000,31 @@ export async function updateStaffMemberInStore(params: {
       role_name: getRoleLabel(nextRole),
       employment_status: nextStatus,
       permissions: nextPermissions,
-      password_hash: null,
+      password_hash:
+        params.passwordHash !== undefined ? params.passwordHash : (current.password_hash ?? null),
       updated_at: nowIso,
     };
     db.staff_users[idx] = updated;
+
+    const action = params.passwordHash
+      ? 'staff.password_reset'
+      : params.employmentStatus && params.employmentStatus !== current.employment_status
+        ? 'staff.status_updated'
+        : 'staff.updated';
 
     db.audit_logs.unshift({
       id: crypto.randomUUID(),
       actor_user_id: params.actor.userId,
       actor_email: params.actor.email,
       actor_role: params.actor.role,
-      action:
-        params.employmentStatus && params.employmentStatus !== current.employment_status
-          ? 'staff.status_updated'
-          : 'staff.updated',
+      action,
       entity_type: 'staff',
       entity_id: updated.id,
       details: {
         target_email: updated.email,
         role: nextRole,
         employment_status: nextStatus,
+        password_updated: Boolean(params.passwordHash),
       },
       created_at: nowIso,
     });
@@ -2966,6 +3032,624 @@ export async function updateStaffMemberInStore(params: {
     await writeRuntimeDb(db);
     return sanitizeStaffUserRecord(updated);
   });
+}
+
+export async function recordAuthAuditEvent(params: {
+  actorUserId?: string | null;
+  actorEmail: string;
+  actorRole: string;
+  action: 'auth.login_success' | 'auth.login_failed' | 'auth.logout';
+  entityId?: string;
+  details?: Record<string, unknown>;
+}): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const normalizedEmail = params.actorEmail.trim().toLowerCase() || 'unknown';
+  try {
+    if (isSupabaseConfigured()) {
+      const sb = createSupabaseAdminClient()!;
+      const actorIds = await resolveActorUuids(sb, {
+        userId: params.actorUserId ?? null,
+        email: normalizedEmail,
+      });
+      await sb.from('audit_logs').insert({
+        actor_user_id: actorIds.userId,
+        actor_email: normalizedEmail,
+        actor_role: params.actorRole,
+        action: params.action,
+        entity_type: 'auth',
+        entity_id: params.entityId || actorIds.staffId || normalizedEmail,
+        details: params.details || {},
+      });
+      return;
+    }
+
+    await withLock(async () => {
+      const db = await readRuntimeDb();
+      db.audit_logs.unshift({
+        id: crypto.randomUUID(),
+        actor_user_id: params.actorUserId ?? null,
+        actor_email: normalizedEmail,
+        actor_role: params.actorRole,
+        action: params.action,
+        entity_type: 'auth',
+        entity_id: params.entityId || normalizedEmail,
+        details: params.details || {},
+        created_at: nowIso,
+      });
+      await writeRuntimeDb(db);
+    });
+  } catch {
+    // Audit logging should never crash login response handling
+  }
+}
+
+export async function getStaffAuthMetadataByEmail(email: string): Promise<{
+  staff: StaffUser;
+  passwordHash: string | null;
+  isUserActive: boolean;
+} | null> {
+  const normalized = email.trim().toLowerCase();
+  if (!normalized) return null;
+
+  if (isSupabaseConfigured()) {
+    const sb = createSupabaseAdminClient()!;
+    let userRow: {
+      id: string;
+      email: string;
+      full_name: string;
+      phone?: string | null;
+      password_hash?: string | null;
+      is_active?: boolean;
+      firebase_uid?: string | null;
+    } | null = null;
+
+    const { data: withUid, error: uidErr } = await sb
+      .from('users')
+      .select('id, email, full_name, phone, password_hash, is_active, firebase_uid')
+      .eq('email', normalized)
+      .maybeSingle();
+
+    if (uidErr) {
+      const { data: fallbackUser, error: uErr } = await sb
+        .from('users')
+        .select('id, email, full_name, phone, password_hash, is_active')
+        .eq('email', normalized)
+        .maybeSingle();
+      if (uErr) {
+        throw new Error(`Supabase user credential lookup failed: ${uErr.message}`);
+      }
+      userRow = fallbackUser;
+    } else {
+      userRow = withUid;
+    }
+
+    if (!userRow) return null;
+    const staff = await querySupabaseStaffByUserRow(sb, userRow);
+    if (!staff) return null;
+    return {
+      staff,
+      passwordHash: userRow.password_hash ?? null,
+      isUserActive: userRow.is_active !== false,
+    };
+  }
+
+  const db = await readRuntimeDb();
+  const match = db.staff_users.find((s) => s.email.toLowerCase() === normalized);
+  if (!match) return null;
+  return {
+    staff: sanitizeStaffUserRecord(match),
+    passwordHash: match.password_hash ?? null,
+    isUserActive: match.employment_status === 'active',
+  };
+}
+
+export async function upsertTempOwnerInOperationalStore(params: {
+  email: string;
+  fullName: string;
+}): Promise<StaffUser> {
+  const nowIso = new Date().toISOString();
+  const normalizedEmail = params.email.trim().toLowerCase();
+  const ownerPermissions = [...ALL_PERMISSION_CODES];
+
+  if (isSupabaseConfigured()) {
+    const sb = createSupabaseAdminClient()!;
+    const ownerRole = await resolveSupabaseRoleRow(sb, 'owner');
+
+    const { data: existingUser, error: findErr } = await sb
+      .from('users')
+      .select('id, full_name, phone')
+      .eq('email', normalizedEmail)
+      .maybeSingle();
+    if (findErr) {
+      throw new Error(`Unable to check Owner user record: ${findErr.message}`);
+    }
+
+    let userRowId = existingUser?.id as string | undefined;
+    if (existingUser) {
+      const { error: updErr } = await sb
+        .from('users')
+        .update({
+          full_name: existingUser.full_name || params.fullName,
+          is_active: true,
+          updated_at: nowIso,
+        })
+        .eq('id', existingUser.id);
+      if (updErr) {
+        throw new Error(`Unable to update Owner user record: ${updErr.message}`);
+      }
+    } else {
+      const { data: insertedUser, error: insErr } = await sb
+        .from('users')
+        .insert({
+          email: normalizedEmail,
+          full_name: params.fullName,
+          password_hash: null,
+          is_active: true,
+        })
+        .select('id')
+        .single();
+      if (insErr || !insertedUser) {
+        throw new Error(insErr?.message || 'Unable to create Owner user record.');
+      }
+      userRowId = insertedUser.id as string;
+    }
+
+    let staffRow: Record<string, unknown> | null = null;
+    const { data: upsertedStaff, error: sErr } = await sb
+      .from('staff')
+      .upsert(
+        {
+          user_id: userRowId,
+          role_id: ownerRole.id,
+          department: 'Executive Management',
+          employment_status: 'active',
+          custom_permissions: ownerPermissions,
+          updated_at: nowIso,
+        },
+        { onConflict: 'user_id' }
+      )
+      .select('id, user_id, department, employment_status, created_at, updated_at')
+      .single();
+
+    if (sErr) {
+      const { data: fallbackStaff, error: fallbackErr } = await sb
+        .from('staff')
+        .upsert(
+          {
+            user_id: userRowId,
+            role_id: ownerRole.id,
+            department: 'Executive Management',
+            employment_status: 'active',
+            updated_at: nowIso,
+          },
+          { onConflict: 'user_id' }
+        )
+        .select('id, user_id, department, employment_status, created_at, updated_at')
+        .single();
+      if (fallbackErr || !fallbackStaff) {
+        throw new Error(fallbackErr?.message || 'Unable to sync Owner staff record.');
+      }
+      staffRow = fallbackStaff as Record<string, unknown>;
+    } else {
+      staffRow = upsertedStaff as Record<string, unknown>;
+    }
+
+    return sanitizeStaffUserRecord({
+      id: staffRow.id as string,
+      user_id: userRowId!,
+      email: normalizedEmail,
+      full_name: existingUser?.full_name || params.fullName,
+      phone: existingUser?.phone ?? null,
+      role_slug: 'owner',
+      role_name: 'Owner',
+      department: 'Executive Management',
+      employment_status: 'active',
+      permissions: ownerPermissions,
+      created_at: (staffRow.created_at as string) || nowIso,
+      updated_at: nowIso,
+    });
+  }
+
+  return withLock(async () => {
+    const db = await readRuntimeDb();
+    const existingIdx = db.staff_users.findIndex(
+      (s) => s.email.toLowerCase() === normalizedEmail
+    );
+
+    let saved: StaffUser;
+    if (existingIdx >= 0) {
+      const current = db.staff_users[existingIdx];
+      saved = {
+        ...current,
+        email: normalizedEmail,
+        full_name: current.full_name || params.fullName,
+        role_slug: 'owner',
+        role_name: 'Owner',
+        department: current.department || 'Executive Management',
+        employment_status: 'active',
+        permissions: ownerPermissions,
+        updated_at: nowIso,
+      };
+      db.staff_users[existingIdx] = saved;
+    } else {
+      const newUid = crypto.randomUUID();
+      saved = {
+        id: newUid,
+        user_id: newUid,
+        email: normalizedEmail,
+        full_name: params.fullName,
+        phone: null,
+        role_slug: 'owner',
+        role_name: 'Owner',
+        department: 'Executive Management',
+        employment_status: 'active',
+        permissions: ownerPermissions,
+        password_hash: null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      db.staff_users.push(saved);
+    }
+
+    await writeRuntimeDb(db);
+    return sanitizeStaffUserRecord(saved);
+  });
+}
+
+export async function createPasswordStaffInOperationalStore(params: {
+  email: string;
+  fullName: string;
+  phone?: string | null;
+  roleSlug: Exclude<RoleSlug, 'owner'>;
+  department: string;
+  password: string;
+  permissions?: PermissionCode[] | null;
+  actor: { userId: string; staffId?: string; email: string; role: RoleSlug };
+}): Promise<StaffUser> {
+  const normalizedRole = normalizeRoleSlug(params.roleSlug);
+  if (!normalizedRole || normalizedRole === 'owner' || !VALID_ROLE_SLUGS.has(normalizedRole)) {
+    throw new Error('Invalid staff role.');
+  }
+
+  const nowIso = new Date().toISOString();
+  const normalizedEmail = params.email.trim().toLowerCase();
+  const tempOwner = getTempOwnerEnvConfig();
+  if (tempOwner && tempOwner.email === normalizedEmail) {
+    throw new Error('This email is reserved for the Hotel Owner account.');
+  }
+
+  const sanitizedPermissions = sanitizePermissionsForRole(normalizedRole, params.permissions);
+  const department = params.department.trim() || 'Operations';
+  const passwordHash = await hashPassword(params.password);
+
+  if (isSupabaseConfigured()) {
+    const sb = createSupabaseAdminClient()!;
+    const actorIds = await resolveActorUuids(sb, params.actor);
+    const roleRow = await resolveSupabaseRoleRow(sb, normalizedRole);
+
+    const { data: existingUser } = await sb
+      .from('users')
+      .select('id')
+      .eq('email', normalizedEmail)
+      .maybeSingle();
+
+    if (existingUser) {
+      const { data: existingStaff } = await sb
+        .from('staff')
+        .select('id')
+        .eq('user_id', existingUser.id)
+        .maybeSingle();
+      if (existingStaff) {
+        throw new Error('A staff account with this email address already exists.');
+      }
+    }
+
+    let userRowId = existingUser?.id as string | undefined;
+    if (existingUser) {
+      const { error: updErr } = await sb
+        .from('users')
+        .update({
+          full_name: params.fullName.trim(),
+          phone: params.phone?.trim() || null,
+          password_hash: passwordHash,
+          is_active: true,
+          updated_at: nowIso,
+        })
+        .eq('id', existingUser.id);
+      if (updErr) {
+        throw new Error(`Unable to update user record: ${updErr.message}`);
+      }
+    } else {
+      const { data: insertedUser, error: insErr } = await sb
+        .from('users')
+        .insert({
+          email: normalizedEmail,
+          full_name: params.fullName.trim(),
+          phone: params.phone?.trim() || null,
+          password_hash: passwordHash,
+          is_active: true,
+        })
+        .select('id')
+        .single();
+      if (insErr || !insertedUser) {
+        throw new Error(insErr?.message || 'Unable to create user record.');
+      }
+      userRowId = insertedUser.id as string;
+    }
+
+    let staffRow: Record<string, unknown> | null = null;
+    const { data: insertedStaff, error: sErr } = await sb
+      .from('staff')
+      .insert({
+        user_id: userRowId,
+        role_id: roleRow.id,
+        department,
+        employment_status: 'active',
+        custom_permissions: sanitizedPermissions,
+      })
+      .select('id, user_id, department, employment_status, created_at, updated_at')
+      .single();
+
+    if (sErr) {
+      const { data: fallbackStaff, error: fallbackErr } = await sb
+        .from('staff')
+        .insert({
+          user_id: userRowId,
+          role_id: roleRow.id,
+          department,
+          employment_status: 'active',
+        })
+        .select('id, user_id, department, employment_status, created_at, updated_at')
+        .single();
+      if (fallbackErr || !fallbackStaff) {
+        throw new Error(fallbackErr?.message || 'Unable to create staff record.');
+      }
+      staffRow = fallbackStaff as Record<string, unknown>;
+    } else {
+      staffRow = insertedStaff as Record<string, unknown>;
+    }
+
+    await sb.from('audit_logs').insert({
+      actor_user_id: actorIds.userId,
+      actor_email: params.actor.email,
+      actor_role: params.actor.role,
+      action: 'staff.created',
+      entity_type: 'staff',
+      entity_id: staffRow.id as string,
+      details: {
+        email: normalizedEmail,
+        role: normalizedRole,
+        department,
+        employment_status: 'active',
+        auth_method: 'temporary_password',
+      },
+    });
+
+    return sanitizeStaffUserRecord({
+      id: staffRow.id as string,
+      user_id: userRowId!,
+      email: normalizedEmail,
+      full_name: params.fullName.trim(),
+      phone: params.phone?.trim() || null,
+      role_slug: normalizedRole,
+      role_name: (roleRow.name as string) || getRoleLabel(normalizedRole),
+      department,
+      employment_status: 'active',
+      permissions: sanitizedPermissions,
+      created_at: (staffRow.created_at as string) || nowIso,
+      updated_at: nowIso,
+    });
+  }
+
+  return withLock(async () => {
+    const db = await readRuntimeDb();
+    if (db.staff_users.some((s) => s.email.toLowerCase() === normalizedEmail)) {
+      throw new Error('A staff account with this email address already exists.');
+    }
+
+    const staffId = crypto.randomUUID();
+    const userId = crypto.randomUUID();
+    const created: StaffUser = {
+      id: staffId,
+      user_id: userId,
+      email: normalizedEmail,
+      full_name: params.fullName.trim(),
+      phone: params.phone?.trim() || null,
+      role_slug: normalizedRole,
+      role_name: getRoleLabel(normalizedRole),
+      department,
+      employment_status: 'active',
+      permissions: sanitizedPermissions,
+      password_hash: passwordHash,
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+    db.staff_users.push(created);
+
+    db.audit_logs.unshift({
+      id: crypto.randomUUID(),
+      actor_user_id: params.actor.userId,
+      actor_email: params.actor.email,
+      actor_role: params.actor.role,
+      action: 'staff.created',
+      entity_type: 'staff',
+      entity_id: created.id,
+      details: {
+        email: normalizedEmail,
+        role: normalizedRole,
+        department,
+        employment_status: 'active',
+        auth_method: 'temporary_password',
+      },
+      created_at: nowIso,
+    });
+
+    await writeRuntimeDb(db);
+    return sanitizeStaffUserRecord(created);
+  });
+}
+
+export async function isDistributedLoginRateLimited(email: string): Promise<boolean> {
+  if (!isSupabaseConfigured()) return false;
+  try {
+    const sb = createSupabaseAdminClient()!;
+    const cutoffIso = new Date(Date.now() - LOGIN_RATE_LIMIT_WINDOW_MS).toISOString();
+    const normalizedEmail = email.trim().toLowerCase();
+    const { data, error } = await sb
+      .from('audit_logs')
+      .select('action, created_at')
+      .eq('entity_type', 'auth')
+      .eq('actor_email', normalizedEmail)
+      .in('action', ['auth.login_failed', 'auth.login_success'])
+      .gte('created_at', cutoffIso)
+      .order('created_at', { ascending: false })
+      .limit(LOGIN_RATE_LIMIT_MAX_EMAIL + 2);
+
+    if (error || !data) return false;
+    let consecutiveFailures = 0;
+    for (const row of data) {
+      if (row.action === 'auth.login_success') break;
+      if (row.action === 'auth.login_failed') consecutiveFailures += 1;
+    }
+    return consecutiveFailures >= LOGIN_RATE_LIMIT_MAX_EMAIL;
+  } catch {
+    return false;
+  }
+}
+
+export type PasswordAuthResult =
+  | { ok: true; staff: StaffUser; credHash?: string }
+  | {
+      ok: false;
+      code: 'NOT_CONFIGURED' | 'INVALID_CREDENTIALS' | 'ACCOUNT_INACTIVE';
+      message: string;
+    };
+
+export async function authenticateStaffWithPassword(params: {
+  email: string;
+  password: string;
+  ip: string;
+}): Promise<PasswordAuthResult> {
+  const normalizedEmail = params.email.trim().toLowerCase();
+  const tempOwner = getTempOwnerEnvConfig();
+
+  if (tempOwner && normalizedEmail === tempOwner.email) {
+    const matches = timingSafeStringEquals(params.password, tempOwner.password);
+    if (!matches) {
+      await recordAuthAuditEvent({
+        actorEmail: normalizedEmail,
+        actorRole: 'anonymous',
+        action: 'auth.login_failed',
+        details: { reason: 'invalid_owner_password', ip: params.ip },
+      });
+      return {
+        ok: false,
+        code: 'INVALID_CREDENTIALS',
+        message: 'Invalid email address or password.',
+      };
+    }
+
+    const syncedOwner = await upsertTempOwnerInOperationalStore({
+      email: tempOwner.email,
+      fullName: tempOwner.fullName,
+    });
+
+    await recordAuthAuditEvent({
+      actorUserId: syncedOwner.user_id,
+      actorEmail: syncedOwner.email,
+      actorRole: 'owner',
+      action: 'auth.login_success',
+      entityId: syncedOwner.id,
+      details: { auth_method: 'temporary_env_owner', ip: params.ip },
+    });
+
+    return {
+      ok: true,
+      staff: syncedOwner,
+      credHash: getCredentialFingerprint(tempOwner.password),
+    };
+  }
+
+  const record = await getStaffAuthMetadataByEmail(normalizedEmail);
+  if (!record || !record.passwordHash) {
+    await simulatePasswordVerifyTiming(params.password);
+    await recordAuthAuditEvent({
+      actorEmail: normalizedEmail,
+      actorRole: 'anonymous',
+      action: 'auth.login_failed',
+      details: {
+        reason: record ? 'no_password_configured' : 'unknown_account',
+        ip: params.ip,
+      },
+    });
+    if (!tempOwner && !record) {
+      const anyStaff = await getStaffUsers();
+      if (anyStaff.filter((s) => s.employment_status === 'active').length === 0) {
+        return {
+          ok: false,
+          code: 'NOT_CONFIGURED',
+          message:
+            'Temporary Owner credentials are not configured on the server. Set TEMP_OWNER_EMAIL and TEMP_OWNER_PASSWORD in your environment variables.',
+        };
+      }
+    }
+    return {
+      ok: false,
+      code: 'INVALID_CREDENTIALS',
+      message: 'Invalid email address or password.',
+    };
+  }
+
+  const passwordValid = await verifyPassword(params.password, record.passwordHash);
+  if (!passwordValid) {
+    await recordAuthAuditEvent({
+      actorUserId: record.staff.user_id,
+      actorEmail: normalizedEmail,
+      actorRole: record.staff.role_slug,
+      action: 'auth.login_failed',
+      entityId: record.staff.id,
+      details: { reason: 'invalid_password', ip: params.ip },
+    });
+    return {
+      ok: false,
+      code: 'INVALID_CREDENTIALS',
+      message: 'Invalid email address or password.',
+    };
+  }
+
+  if (record.staff.employment_status !== 'active' || !record.isUserActive) {
+    await recordAuthAuditEvent({
+      actorUserId: record.staff.user_id,
+      actorEmail: normalizedEmail,
+      actorRole: record.staff.role_slug,
+      action: 'auth.login_failed',
+      entityId: record.staff.id,
+      details: {
+        reason: `account_${record.staff.employment_status}`,
+        ip: params.ip,
+      },
+    });
+    return {
+      ok: false,
+      code: 'ACCOUNT_INACTIVE',
+      message: `Staff account ${normalizedEmail} is currently ${record.staff.employment_status}. Contact the Hotel Owner to restore access.`,
+    };
+  }
+
+  await recordAuthAuditEvent({
+    actorUserId: record.staff.user_id,
+    actorEmail: record.staff.email,
+    actorRole: record.staff.role_slug,
+    action: 'auth.login_success',
+    entityId: record.staff.id,
+    details: { auth_method: 'staff_password', ip: params.ip },
+  });
+
+  return {
+    ok: true,
+    staff: record.staff,
+    credHash: getCredentialFingerprint(record.passwordHash),
+  };
 }
 
 // ============================================================================

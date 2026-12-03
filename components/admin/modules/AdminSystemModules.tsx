@@ -1,8 +1,25 @@
 'use client';
 
 import { useState } from 'react';
-import { Check, Database, Download, ExternalLink, Loader2, Pencil, ShieldAlert, UserCheck, UserPlus, X } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  Database,
+  Download,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Loader2,
+  Pencil,
+  RefreshCw,
+  ShieldAlert,
+  UserCheck,
+  UserPlus,
+  X,
+} from 'lucide-react';
 import { PermissionCode, RoleSlug, StaffUser } from '@/lib/types';
+import type { StaffAuthMode } from '@/lib/auth/mode';
 import { formatLagosDateTime, formatNaira } from '@/lib/timezone';
 import {
   ALL_PERMISSION_OPTIONS,
@@ -22,6 +39,37 @@ import {
   updateStaffProfileInFirestore,
 } from '@/lib/firebase/client';
 import { syncCatalogAndMediaToFirestore } from '@/lib/firebase/hotel-store';
+
+function generateBrowserTempPassword(length = 14): string {
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghijkmnopqrstuvwxyz';
+  const digits = '23456789';
+  const symbols = '!@#$%^&*-_+';
+  const all = upper + lower + digits + symbols;
+
+  const pickIndex = (max: number) => {
+    const arr = new Uint32Array(1);
+    window.crypto.getRandomValues(arr);
+    return arr[0] % max;
+  };
+
+  const chars: string[] = [
+    upper[pickIndex(upper.length)],
+    lower[pickIndex(lower.length)],
+    digits[pickIndex(digits.length)],
+    symbols[pickIndex(symbols.length)],
+  ];
+  for (let i = chars.length; i < length; i += 1) {
+    chars.push(all[pickIndex(all.length)]);
+  }
+  for (let i = chars.length - 1; i > 0; i -= 1) {
+    const j = pickIndex(i + 1);
+    const tmp = chars[i];
+    chars[i] = chars[j];
+    chars[j] = tmp;
+  }
+  return chars.join('');
+}
 
 const ASSIGNABLE_ROLES: Array<Exclude<RoleSlug, 'owner'>> = [
   'administrator',
@@ -49,15 +97,18 @@ export function StaffManagementModule({
   role,
   permissions,
   currentUserId,
+  authMode = 'temporary_password',
   onRefresh,
 }: {
   data: AdminSnapshotData;
   role: RoleSlug;
   permissions?: PermissionCode[];
   currentUserId?: string;
+  authMode?: StaffAuthMode;
   onRefresh: () => Promise<void>;
 }) {
   const isOwner = role === 'owner' && roleHasPermission(role, 'staff:manage', permissions);
+  const isTempPasswordMode = authMode === 'temporary_password';
   const { user: firebaseUser } = useFirebase();
 
   // Create staff state
@@ -67,6 +118,8 @@ export function StaffManagementModule({
   const [roleSlug, setRoleSlug] = useState<Exclude<RoleSlug, 'owner'>>('receptionist');
   const [department, setDepartment] = useState('Front Desk');
   const [password, setPassword] = useState('');
+  const [showCreatePassword, setShowCreatePassword] = useState(false);
+  const [autoGenerateOnServer, setAutoGenerateOnServer] = useState(false);
   const [newPermissions, setNewPermissions] = useState<PermissionCode[]>(() =>
     getPermissionsForRole('receptionist')
   );
@@ -80,9 +133,18 @@ export function StaffManagementModule({
   const [editDepartment, setEditDepartment] = useState('');
   const [editRoleSlug, setEditRoleSlug] = useState<RoleSlug>('receptionist');
   const [editPermissions, setEditPermissions] = useState<PermissionCode[]>([]);
+  const [editNewPassword, setEditNewPassword] = useState('');
+  const [showEditPassword, setShowEditPassword] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
   const [statusBusyId, setStatusBusyId] = useState<string | null>(null);
 
+  const [issuedCredential, setIssuedCredential] = useState<{
+    fullName: string;
+    email: string;
+    roleLabel: string;
+    temporaryPassword: string;
+  } | null>(null);
+  const [copiedCreds, setCopiedCreds] = useState(false);
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
@@ -105,11 +167,25 @@ export function StaffManagementModule({
     );
   };
 
+  const handleCopyCredentials = async () => {
+    if (!issuedCredential) return;
+    const text = `Charlees Hotel Staff Access\nName: ${issuedCredential.fullName}\nRole: ${issuedCredential.roleLabel}\nEmail: ${issuedCredential.email}\nTemporary Password: ${issuedCredential.temporaryPassword}`;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedCreds(true);
+      setTimeout(() => setCopiedCreds(false), 2500);
+    } catch {
+      setCopiedCreds(false);
+    }
+  };
+
   const handleAddStaff = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isOwner) return;
     setError('');
     setSuccessMsg('');
+    setIssuedCredential(null);
+    setCopiedCreds(false);
 
     const normalizedEmail = email.trim().toLowerCase();
     if (data.staff.some((s) => s.email.toLowerCase() === normalizedEmail)) {
@@ -117,16 +193,68 @@ export function StaffManagementModule({
       return;
     }
 
+    if (isTempPasswordMode && !autoGenerateOnServer && password.length < 8) {
+      setError('Enter a temporary password of at least 8 characters or choose Auto-generate.');
+      return;
+    }
+
     setCreating(true);
     try {
-      // 1. Provision Firebase Auth Email/Password account using isolated secondary app
+      const resolvedPermissions = sanitizePermissionsForRole(roleSlug, newPermissions);
+
+      if (isTempPasswordMode) {
+        const res = await fetch('/api/admin/staff', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: normalizedEmail,
+            fullName: fullName.trim(),
+            phone: phone.trim() || null,
+            roleSlug,
+            department: department.trim() || 'Operations',
+            password: autoGenerateOnServer ? undefined : password,
+            generatePassword: autoGenerateOnServer,
+            permissions: resolvedPermissions,
+          }),
+        });
+        const json = await res.json();
+        if (!res.ok) {
+          setError(json.error || 'Could not create staff account.');
+          return;
+        }
+
+        const createdName = fullName.trim();
+        const roleName = getRoleLabel(roleSlug);
+        if (json.temporaryPassword) {
+          setIssuedCredential({
+            fullName: createdName,
+            email: normalizedEmail,
+            roleLabel: roleName,
+            temporaryPassword: json.temporaryPassword as string,
+          });
+        }
+
+        setFullName('');
+        setEmail('');
+        setPhone('');
+        setPassword('');
+        setShowCreatePassword(false);
+        setAutoGenerateOnServer(false);
+        setDepartment('Front Desk');
+        setRoleSlug('receptionist');
+        setNewPermissions(getPermissionsForRole('receptionist'));
+        setShowCreatePerms(false);
+        setSuccessMsg(`Created staff account for ${normalizedEmail} (${roleName}).`);
+        await onRefresh();
+        return;
+      }
+
+      // Firebase mode: 1. Provision Firebase Auth Email/Password account using isolated secondary app
       const authCreated = await createStaffFirebaseAuthAccount({
         email: normalizedEmail,
         password,
         fullName: fullName.trim(),
       });
-
-      const resolvedPermissions = sanitizePermissionsForRole(roleSlug, newPermissions);
 
       // 2. Write authoritative Firestore /staff_users/{uid} record
       if (firebaseUser) {
@@ -194,6 +322,8 @@ export function StaffManagementModule({
     setEditDepartment(member.department);
     setEditRoleSlug(member.role_slug);
     setEditPermissions(sanitizePermissionsForRole(member.role_slug, member.permissions));
+    setEditNewPassword('');
+    setShowEditPassword(false);
   };
 
   const handleEditRoleChange = (nextRole: RoleSlug) => {
@@ -204,13 +334,18 @@ export function StaffManagementModule({
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingMember || !isOwner) return;
+    if (isTempPasswordMode && editNewPassword && editNewPassword.length < 8) {
+      setError('New temporary password must be at least 8 characters.');
+      return;
+    }
+
     setSavingEdit(true);
     setError('');
     setSuccessMsg('');
     try {
       const resolvedPermissions = sanitizePermissionsForRole(editRoleSlug, editPermissions);
 
-      if (firebaseUser && editingMember.user_id) {
+      if (!isTempPasswordMode && firebaseUser && editingMember.user_id) {
         await updateStaffProfileInFirestore({
           uid: editingMember.user_id,
           email: editingMember.email,
@@ -233,6 +368,7 @@ export function StaffManagementModule({
           department: editDepartment.trim() || 'Operations',
           roleSlug: editRoleSlug,
           permissions: resolvedPermissions,
+          ...(isTempPasswordMode && editNewPassword ? { newPassword: editNewPassword } : {}),
         }),
       });
       const json = await res.json();
@@ -241,8 +377,23 @@ export function StaffManagementModule({
         return;
       }
 
-      setSuccessMsg(`Updated profile and permissions for ${editingMember.email}.`);
+      if (json.temporaryPassword) {
+        setCopiedCreds(false);
+        setIssuedCredential({
+          fullName: editFullName.trim(),
+          email: editingMember.email,
+          roleLabel: getRoleLabel(editRoleSlug),
+          temporaryPassword: json.temporaryPassword as string,
+        });
+      }
+
+      setSuccessMsg(
+        json.temporaryPassword
+          ? `Updated profile, permissions, and temporary password for ${editingMember.email}.`
+          : `Updated profile and permissions for ${editingMember.email}.`
+      );
       setEditingMember(null);
+      setEditNewPassword('');
       await onRefresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to save staff changes.');
@@ -260,7 +411,7 @@ export function StaffManagementModule({
     setError('');
     setSuccessMsg('');
     try {
-      if (firebaseUser && member.user_id) {
+      if (!isTempPasswordMode && firebaseUser && member.user_id) {
         await updateStaffProfileInFirestore({
           uid: member.user_id,
           email: member.email,
@@ -312,10 +463,16 @@ export function StaffManagementModule({
             <div>
               <h2 className="text-sm font-semibold text-[#171614] flex items-center gap-2">
                 <UserPlus className="w-4 h-4 text-[#8C6822]" aria-hidden="true" />
-                <span>Create Staff Account (Firebase Authentication)</span>
+                <span>
+                  {isTempPasswordMode
+                    ? 'Create Staff Account'
+                    : 'Create Staff Account (Firebase Authentication)'}
+                </span>
               </h2>
               <p className="text-[11px] text-[#6B6459] mt-0.5">
-                Creates a Firebase Email/Password user and authoritative Firestore staff profile without signing you out.
+                {isTempPasswordMode
+                  ? 'Creates an active staff account with a scrypt-hashed temporary password and role-based dashboard permissions.'
+                  : 'Creates a Firebase Email/Password user and authoritative Firestore staff profile without signing you out.'}
               </p>
             </div>
             <button
@@ -357,15 +514,65 @@ export function StaffManagementModule({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-            <input
-              type="password"
-              required
-              minLength={8}
-              placeholder="Initial Password (min 8 chars)"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="h-9 px-3 text-xs border border-[#D8D1C5] bg-[#FAF9F6]"
-            />
+            <div className="space-y-1.5">
+              <div className="flex items-stretch">
+                <div className="relative flex-1 min-w-0">
+                  <input
+                    type={showCreatePassword ? 'text' : 'password'}
+                    required={!isTempPasswordMode || !autoGenerateOnServer}
+                    disabled={isTempPasswordMode && autoGenerateOnServer}
+                    minLength={8}
+                    placeholder={
+                      isTempPasswordMode && autoGenerateOnServer
+                        ? 'Auto-generated on submit'
+                        : 'Temporary Password (min 8 chars)'
+                    }
+                    value={autoGenerateOnServer ? '' : password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="w-full h-9 pl-3 pr-8 text-xs border border-[#D8D1C5] bg-[#FAF9F6] disabled:bg-[#F2EDE4] disabled:text-[#6B6459]"
+                  />
+                  {!autoGenerateOnServer ? (
+                    <button
+                      type="button"
+                      onClick={() => setShowCreatePassword((prev) => !prev)}
+                      aria-label={showCreatePassword ? 'Hide password' : 'Show password'}
+                      className="absolute inset-y-0 right-0 px-2 inline-flex items-center text-[#5C574F] hover:text-[#171614]"
+                    >
+                      {showCreatePassword ? (
+                        <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+                      ) : (
+                        <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                      )}
+                    </button>
+                  ) : null}
+                </div>
+                {isTempPasswordMode ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAutoGenerateOnServer(false);
+                      setPassword(generateBrowserTempPassword(14));
+                      setShowCreatePassword(true);
+                    }}
+                    title="Generate strong temporary password"
+                    className="px-2.5 h-9 border border-l-0 border-[#D8D1C5] bg-[#FAF8F4] text-[11px] font-medium text-[#171614] hover:bg-[#EFEAE0] inline-flex items-center gap-1 shrink-0"
+                  >
+                    <RefreshCw className="w-3 h-3" aria-hidden="true" />
+                    <span>Generate</span>
+                  </button>
+                ) : null}
+              </div>
+              {isTempPasswordMode ? (
+                <label className="inline-flex items-center gap-1.5 text-[11px] text-[#5C574F] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autoGenerateOnServer}
+                    onChange={(e) => setAutoGenerateOnServer(e.target.checked)}
+                  />
+                  <span>Auto-generate password on submit</span>
+                </label>
+              ) : null}
+            </div>
             <select
               aria-label="Staff role"
               value={roleSlug}
@@ -440,6 +647,55 @@ export function StaffManagementModule({
         <p className="text-xs text-emerald-900 bg-emerald-50 border border-emerald-200 p-3">
           {successMsg}
         </p>
+      ) : null}
+
+      {issuedCredential ? (
+        <div className="bg-[#FAF8F4] border border-[#8C6822]/45 p-4 space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-[#8C6822] shrink-0" aria-hidden="true" />
+              <div>
+                <p className="text-xs font-semibold text-[#171614]">
+                  Temporary Credentials Issued (Shown Once)
+                </p>
+                <p className="text-[11px] text-[#5C574F]">
+                  Share this temporary password securely with {issuedCredential.fullName}. It is stored hashed and cannot be retrieved later.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIssuedCredential(null)}
+              aria-label="Dismiss issued credentials"
+              className="p-1 text-[#5C574F] hover:text-[#171614]"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="bg-white border border-[#E5DFD5] p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="space-y-1 font-mono">
+              <p className="text-[#171614]">
+                <span className="text-[#6B6459]">Email:</span> {issuedCredential.email} ({issuedCredential.roleLabel})
+              </p>
+              <p className="text-[#171614]">
+                <span className="text-[#6B6459]">Temporary Password:</span>{' '}
+                <strong className="select-all">{issuedCredential.temporaryPassword}</strong>
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleCopyCredentials}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#0D0D0E] text-[#FAF9F6] text-[11px] font-medium hover:bg-[#24211D]"
+            >
+              {copiedCreds ? (
+                <Check className="w-3.5 h-3.5 text-emerald-300" aria-hidden="true" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+              <span>{copiedCreds ? 'Copied' : 'Copy Credentials'}</span>
+            </button>
+          </div>
+        </div>
       ) : null}
 
       {editingMember && isOwner ? (
@@ -517,6 +773,49 @@ export function StaffManagementModule({
               )}
             </div>
           </div>
+
+          {isTempPasswordMode && editingMember.role_slug !== 'owner' ? (
+            <div className="border-t border-[#EFEAE0] pt-4">
+              <label className="block text-[11px] text-[#5C574F] mb-1">
+                Reset Temporary Password (Optional — leave blank to keep existing password)
+              </label>
+              <div className="flex items-stretch max-w-md">
+                <div className="relative flex-1 min-w-0">
+                  <input
+                    type={showEditPassword ? 'text' : 'password'}
+                    minLength={8}
+                    placeholder="New temporary password (min 8 chars)"
+                    value={editNewPassword}
+                    onChange={(e) => setEditNewPassword(e.target.value)}
+                    className="w-full h-9 pl-3 pr-8 text-xs border border-[#D8D1C5] bg-[#FAF9F6]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowEditPassword((prev) => !prev)}
+                    aria-label={showEditPassword ? 'Hide password' : 'Show password'}
+                    className="absolute inset-y-0 right-0 px-2 inline-flex items-center text-[#5C574F] hover:text-[#171614]"
+                  >
+                    {showEditPassword ? (
+                      <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+                    ) : (
+                      <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditNewPassword(generateBrowserTempPassword(14));
+                    setShowEditPassword(true);
+                  }}
+                  className="px-3 h-9 border border-l-0 border-[#D8D1C5] bg-[#FAF8F4] text-[11px] font-medium text-[#171614] hover:bg-[#EFEAE0] inline-flex items-center gap-1 shrink-0"
+                >
+                  <RefreshCw className="w-3 h-3" aria-hidden="true" />
+                  <span>Generate</span>
+                </button>
+              </div>
+            </div>
+          ) : null}
 
           {editingMember.role_slug !== 'owner' ? (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
