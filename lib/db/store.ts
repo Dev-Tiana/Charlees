@@ -3550,16 +3550,42 @@ export async function authenticateStaffWithPassword(params: {
   if (tempOwner && normalizedEmail === tempOwner.email) {
     const matches = timingSafeStringEquals(params.password, tempOwner.password);
     if (!matches) {
-      await recordAuthAuditEvent({
-        actorEmail: normalizedEmail,
-        actorRole: 'anonymous',
-        action: 'auth.login_failed',
-        details: { reason: 'invalid_owner_password', ip: params.ip },
-      });
+      if (!tempOwner.isPreviewFallback) {
+        await recordAuthAuditEvent({
+          actorEmail: normalizedEmail,
+          actorRole: 'anonymous',
+          action: 'auth.login_failed',
+          details: { reason: 'invalid_owner_password', ip: params.ip },
+        });
+      }
       return {
         ok: false,
         code: 'INVALID_CREDENTIALS',
         message: 'Invalid email address or password.',
+      };
+    }
+
+    if (tempOwner.isPreviewFallback) {
+      // TEMPORARY PREVIEW-ONLY LOGIN: Return active Owner identity directly
+      // without modifying users, staff, or audit_logs tables.
+      const nowIso = new Date().toISOString();
+      return {
+        ok: true,
+        staff: {
+          id: 'preview-owner',
+          user_id: 'preview-owner',
+          email: tempOwner.email,
+          full_name: tempOwner.fullName,
+          phone: null,
+          role_slug: 'owner',
+          role_name: 'Owner',
+          department: 'Executive Management',
+          employment_status: 'active',
+          permissions: [...ALL_PERMISSION_CODES],
+          created_at: nowIso,
+          updated_at: nowIso,
+        },
+        credHash: getCredentialFingerprint(tempOwner.password),
       };
     }
 

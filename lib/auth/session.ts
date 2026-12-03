@@ -15,6 +15,7 @@ import {
   sanitizePermissionsForRole,
 } from '@/lib/auth/permissions';
 import {
+  PREVIEW_TEMP_OWNER_PASSWORD,
   getCredentialFingerprint,
   getStaffAuthMode,
   getTempOwnerEnvConfig,
@@ -28,20 +29,18 @@ export const SESSION_COOKIE_NAME = 'charlees_staff_session';
 export const SESSION_TTL_MS = 1000 * 60 * 60 * 8; // 8 hours
 export const SESSION_MAX_AGE_SECONDS = 60 * 60 * 8;
 
-// Process-wide fallback signing key if AUTH_SESSION_SECRET is not provided in env
-const globalForAuth = globalThis as typeof globalThis & {
-  __charleesSessionSecret?: string;
-};
-
 function getSessionSecret(): string {
   const configured = process.env.AUTH_SESSION_SECRET?.trim();
   if (configured) {
     return configured;
   }
-  if (!globalForAuth.__charleesSessionSecret) {
-    globalForAuth.__charleesSessionSecret = crypto.randomBytes(32).toString('hex');
-  }
-  return globalForAuth.__charleesSessionSecret;
+  // TEMPORARY PREVIEW-ONLY FALLBACK: Deterministic signing secret so the
+  // temporary Owner preview session works across serverless workers without
+  // requiring AUTH_SESSION_SECRET in Vercel. Replace before live launch.
+  return crypto
+    .createHash('sha256')
+    .update(`charlees-preview-only-session:${PREVIEW_TEMP_OWNER_PASSWORD}`, 'utf-8')
+    .digest('hex');
 }
 
 export interface SessionPayload {
@@ -128,6 +127,17 @@ async function resolveLiveStaffSession(payload: SessionPayload): Promise<Session
         const expectedCredHash = getCredentialFingerprint(tempOwner.password);
         if (!payload.credHash || payload.credHash !== expectedCredHash) {
           return null;
+        }
+        if (tempOwner.isPreviewFallback) {
+          return {
+            userId: payload.userId || 'preview-owner',
+            staffId: payload.staffId || 'preview-owner',
+            email: tempOwner.email,
+            fullName: tempOwner.fullName,
+            role: 'owner',
+            permissions: [...ALL_PERMISSION_CODES],
+            exp: payload.exp,
+          };
         }
         const liveOwner =
           (await getStaffUserByUid(payload.userId)) ||
@@ -303,14 +313,30 @@ export async function hasOwnerAccount(): Promise<boolean> {
   return hasActiveOwnerAccount();
 }
 
+export function isHttpsRequest(req?: NextRequest): boolean {
+  if (!req) return true;
+  const forwardedProto = req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
+  if (forwardedProto) {
+    return forwardedProto === 'https';
+  }
+  return req.nextUrl.protocol === 'https:';
+}
+
 export function buildSessionCookieHeader(
   token: string,
-  maxAgeSeconds = SESSION_MAX_AGE_SECONDS
+  maxAgeSeconds = SESSION_MAX_AGE_SECONDS,
+  isHttps = true
 ): string {
+  if (!isHttps) {
+    return `${SESSION_COOKIE_NAME}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}`;
+  }
   return `${SESSION_COOKIE_NAME}=${token}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${maxAgeSeconds}`;
 }
 
-export function clearSessionCookieHeader(): string {
+export function clearSessionCookieHeader(isHttps = true): string {
+  if (!isHttps) {
+    return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
+  }
   return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0`;
 }
 

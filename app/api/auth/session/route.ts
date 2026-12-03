@@ -5,6 +5,7 @@ import {
   clearSessionCookieHeader,
   getCurrentStaffSession,
   hasOwnerAccount,
+  isHttpsRequest,
   sanitizeSessionForClient,
 } from '@/lib/auth/session';
 import { getStorageMode } from '@/lib/db/store';
@@ -24,7 +25,7 @@ export async function GET(req: NextRequest) {
   });
 
   if (hasStaleCookie) {
-    res.headers.set('Set-Cookie', clearSessionCookieHeader());
+    res.headers.set('Set-Cookie', clearSessionCookieHeader(isHttpsRequest(req)));
   }
 
   return res;

@@ -53,6 +53,13 @@ function mapFirebaseLoginError(err: unknown): string {
   return err instanceof Error ? err.message : 'Unable to sign in. Please try again.';
 }
 
+/**
+ * TEMPORARY PREVIEW-ONLY OWNER LOGIN UI
+ * -------------------------------------
+ * Allows temporary Owner sign-in for dashboard inspection and previewing.
+ * Replace this temporary preview login with full Firebase Authentication
+ * before the Charlees Hotel website goes live.
+ */
 export function AdminAuthGate({
   initialSession,
   initialHasOwner,
@@ -60,7 +67,6 @@ export function AdminAuthGate({
   initialSnapshot,
   isDevelopmentMode = false,
   authMode = 'temporary_password',
-  tempOwnerConfigured = false,
 }: AdminAuthGateProps) {
   const {
     isConfigured: firebaseConfigured,
@@ -231,26 +237,20 @@ export function AdminAuthGate({
               </Link>
             </div>
             <h1 className="font-display text-3xl font-normal text-[#171614]">
-              {!isTempPasswordMode && resetMode ? 'Reset Staff Password' : 'Staff Sign In'}
+              {!isTempPasswordMode && resetMode
+                ? 'Reset Staff Password'
+                : isTempPasswordMode
+                  ? 'Owner Preview Sign In'
+                  : 'Staff Sign In'}
             </h1>
             <p className="text-xs leading-relaxed text-[#5C574F]">
               {isTempPasswordMode
-                ? 'Sign in with your authorized Charlees Hotel Owner or staff email and password.'
+                ? 'Temporary preview-only Owner access for inspecting the Charlees Hotel dashboard.'
                 : resetMode
                   ? 'Enter your authorized staff email address to receive a Firebase password reset link.'
                   : 'Sign in with your authorized Charlees Hotel staff email and password or pre-registered Google account.'}
             </p>
           </div>
-
-          {isTempPasswordMode && !tempOwnerConfigured && !initialHasOwner ? (
-            <div className="text-xs bg-[#FAF8F4] border border-[#E6D7B8] text-[#5C4924] p-3.5 leading-relaxed">
-              Owner credentials are not yet configured on this server. Set{' '}
-              <span className="font-mono font-semibold">TEMP_OWNER_EMAIL</span>,{' '}
-              <span className="font-mono font-semibold">TEMP_OWNER_PASSWORD</span>, and{' '}
-              <span className="font-mono font-semibold">AUTH_SESSION_SECRET</span> in Vercel
-              Environment Variables, then redeploy to sign in as Owner.
-            </div>
-          ) : null}
 
           {!isTempPasswordMode && !resetMode && firebaseConfigured ? (
             <div className="space-y-3 border-b border-[#EFEAE0] pb-5">
@@ -282,7 +282,7 @@ export function AdminAuthGate({
                 htmlFor="auth-email"
                 className="block text-[11px] font-medium uppercase tracking-[0.16em] text-[#8C6822] mb-1.5"
               >
-                Staff Email Address
+                {isTempPasswordMode ? 'Owner Email' : 'Staff Email Address'}
               </label>
               <input
                 id="auth-email"
@@ -291,7 +291,7 @@ export function AdminAuthGate({
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="staff@charleeshotel.com"
+                placeholder="owner@charleeshotel.com"
                 className="w-full h-11 px-3 text-sm border border-[#D8D1C5] bg-[#FAF9F6] text-[#171614] focus:outline-none focus:border-[#0D0D0E]"
               />
             </div>
@@ -398,16 +398,10 @@ export function AdminAuthGate({
             ) : null}
           </form>
 
-          {isTempPasswordMode ? (
-            <p className="text-[11px] text-[#6B6459] leading-relaxed">
-              Need a staff password reset? Contact the Hotel Owner to issue a new temporary password in Staff Management.
-            </p>
-          ) : null}
-
           <div className="border-t border-[#EFEAE0] pt-4 flex items-center justify-between text-[11px] text-[#6B6459]">
             <span>
               {isTempPasswordMode
-                ? 'Server Password Auth · HTTP-Only Session'
+                ? 'Temporary Preview-Only Owner Access · Replace Before Launch'
                 : firebaseConfigured
                   ? `Firebase Auth · ${firebaseConfig.projectId}`
                   : 'Firebase Configuration Unavailable'}

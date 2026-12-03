@@ -12,6 +12,7 @@ import {
   assertSameOriginRequest,
   buildSessionCookieHeader,
   clearSessionCookieHeader,
+  isHttpsRequest,
   sanitizeSessionForClient,
   signSessionToken,
 } from '@/lib/auth/session';
@@ -83,7 +84,7 @@ export async function POST(req: NextRequest) {
             ? 403
             : 401;
       const res = NextResponse.json({ error: result.message }, { status });
-      res.headers.set('Set-Cookie', clearSessionCookieHeader());
+      res.headers.set('Set-Cookie', clearSessionCookieHeader(isHttpsRequest(req)));
       return res;
     }
 
@@ -109,7 +110,10 @@ export async function POST(req: NextRequest) {
       ok: true,
       session: clientSession,
     });
-    res.headers.set('Set-Cookie', buildSessionCookieHeader(token));
+    res.headers.set(
+      'Set-Cookie',
+      buildSessionCookieHeader(token, undefined, isHttpsRequest(req))
+    );
     return res;
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Unable to process sign-in request.';

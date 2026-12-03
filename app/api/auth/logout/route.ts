@@ -1,10 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { clearSessionCookieHeader, getCurrentStaffSession } from '@/lib/auth/session';
+import {
+  clearSessionCookieHeader,
+  getCurrentStaffSession,
+  isHttpsRequest,
+} from '@/lib/auth/session';
 import { recordAuthAuditEvent } from '@/lib/db/store';
 
 export async function POST(req: NextRequest) {
   const session = await getCurrentStaffSession(req);
-  if (session) {
+  if (session && session.userId !== 'preview-owner') {
     await recordAuthAuditEvent({
       actorUserId: session.userId,
       actorEmail: session.email,
@@ -15,6 +19,6 @@ export async function POST(req: NextRequest) {
     });
   }
   const res = NextResponse.json({ ok: true });
-  res.headers.set('Set-Cookie', clearSessionCookieHeader());
+  res.headers.set('Set-Cookie', clearSessionCookieHeader(isHttpsRequest(req)));
   return res;
 }
