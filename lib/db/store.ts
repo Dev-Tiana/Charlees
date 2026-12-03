@@ -540,24 +540,38 @@ export async function getPhysicalRooms(): Promise<PhysicalRoom[]> {
   return [...db.physical_rooms].sort((a, b) => a.room_number.localeCompare(b.room_number));
 }
 
+async function fetchHotelSettingsFromSupabaseStrict(
+  sb: NonNullable<ReturnType<typeof createSupabaseAdminClient>>
+): Promise<HotelSettings> {
+  const { data, error } = await sb.from('hotel_settings').select('key, value');
+  if (error) {
+    throw new Error(`Supabase hotel_settings query failed: ${error.message}`);
+  }
+  const merged = structuredClone(INITIAL_HOTEL_SETTINGS);
+  for (const row of data || []) {
+    if (row.key === 'hotel_profile') {
+      merged.hotel_profile = { ...merged.hotel_profile, ...(row.value as object) };
+    } else if (row.key === 'cancellation_policy') {
+      merged.cancellation_policy = { ...merged.cancellation_policy, ...(row.value as object) };
+    } else if (row.key === 'analytics') {
+      merged.analytics = { ...merged.analytics, ...(row.value as object) };
+    }
+  }
+  return merged;
+}
+
 export const getHotelSettings = cache(async (): Promise<HotelSettings> => {
   if (isSupabaseConfigured()) {
-    const sb = createSupabaseAdminClient()!;
-    const { data, error } = await sb.from('hotel_settings').select('key, value');
-    if (error) {
-      throw new Error(`Supabase hotel_settings query failed: ${error.message}`);
+    try {
+      const sb = createSupabaseAdminClient()!;
+      return await fetchHotelSettingsFromSupabaseStrict(sb);
+    } catch (err) {
+      console.warn(
+        '[hotel_settings] Falling back to default hotel settings:',
+        err instanceof Error ? err.message : err
+      );
+      return structuredClone(INITIAL_HOTEL_SETTINGS);
     }
-    const merged = structuredClone(INITIAL_HOTEL_SETTINGS);
-    for (const row of data || []) {
-      if (row.key === 'hotel_profile') {
-        merged.hotel_profile = { ...merged.hotel_profile, ...(row.value as object) };
-      } else if (row.key === 'cancellation_policy') {
-        merged.cancellation_policy = { ...merged.cancellation_policy, ...(row.value as object) };
-      } else if (row.key === 'analytics') {
-        merged.analytics = { ...merged.analytics, ...(row.value as object) };
-      }
-    }
-    return merged;
   }
   const db = await readRuntimeDb();
   return db.settings;
@@ -4699,7 +4713,7 @@ export async function updateHotelSettingsAdmin(params: {
   if (isSupabaseConfigured()) {
     const sb = createSupabaseAdminClient()!;
     const actorIds = await resolveActorUuids(sb, params.actor);
-    const current = await getHotelSettings();
+    const current = await fetchHotelSettingsFromSupabaseStrict(sb);
     const next: HotelSettings = {
       hotel_profile: { ...current.hotel_profile, ...(params.settings.hotel_profile || {}) },
       cancellation_policy: {
