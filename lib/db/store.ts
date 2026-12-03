@@ -480,19 +480,29 @@ async function resolveActorUuids(
 // ============================================================================
 export const getRoomCategories = cache(async (): Promise<RoomCategory[]> => {
   if (isSupabaseConfigured()) {
-    const sb = createSupabaseAdminClient()!;
-    const { data, error } = await sb
-      .from('room_categories')
-      .select('*')
-      .eq('is_active', true)
-      .order('sort_order', { ascending: true });
-    if (error) {
-      throw new Error(`Supabase room_categories query failed: ${error.message}`);
+    try {
+      const sb = createSupabaseAdminClient()!;
+      const { data, error } = await sb
+        .from('room_categories')
+        .select('*')
+        .eq('is_active', true)
+        .order('sort_order', { ascending: true });
+      if (error) {
+        throw new Error(`Supabase room_categories query failed: ${error.message}`);
+      }
+      return ((data || []) as RoomCategory[]).map((cat) => ({
+        ...cat,
+        verified_amenities: Array.isArray(cat.verified_amenities) ? cat.verified_amenities : [],
+      }));
+    } catch (err) {
+      console.warn(
+        '[room_categories] Falling back to bundled room categories:',
+        err instanceof Error ? err.message : err
+      );
+      return structuredClone(INITIAL_ROOM_CATEGORIES)
+        .filter((c) => c.is_active)
+        .sort((a, b) => a.sort_order - b.sort_order);
     }
-    return ((data || []) as RoomCategory[]).map((cat) => ({
-      ...cat,
-      verified_amenities: Array.isArray(cat.verified_amenities) ? cat.verified_amenities : [],
-    }));
   }
   const db = await readRuntimeDb();
   return db.room_categories
@@ -579,19 +589,26 @@ export const getHotelSettings = cache(async (): Promise<HotelSettings> => {
 
 export const getMediaAssets = cache(async (onlyPublished = true): Promise<MediaAsset[]> => {
   if (isSupabaseConfigured()) {
-    const sb = createSupabaseAdminClient()!;
-    let query = sb.from('media_assets').select('*').order('sort_order', { ascending: true });
-    if (onlyPublished) query = query.eq('is_published', true);
-    const { data, error } = await query;
-    if (error) {
-      throw new Error(`Supabase media_assets query failed: ${error.message}`);
+    try {
+      const sb = createSupabaseAdminClient()!;
+      let query = sb.from('media_assets').select('*').order('sort_order', { ascending: true });
+      if (onlyPublished) query = query.eq('is_published', true);
+      const { data, error } = await query;
+      if (error) {
+        throw new Error(`Supabase media_assets query failed: ${error.message}`);
+      }
+      if (data && data.length > 0) {
+        return data as MediaAsset[];
+      }
+    } catch (err) {
+      console.warn(
+        '[media_assets] Falling back to bundled hotel media:',
+        err instanceof Error ? err.message : err
+      );
     }
-    if (data && data.length > 0) {
-      return data as MediaAsset[];
-    }
-    // Preserve static bundled hotel media (official logo, hero video, room photography)
-    // until custom media records are uploaded to Supabase.
-    return INITIAL_MEDIA_ASSETS
+    // Preserve static bundled hotel media (official logo, hero video, dining, room photography)
+    // when custom media records are unavailable or not yet uploaded to Supabase.
+    return structuredClone(INITIAL_MEDIA_ASSETS)
       .filter((m) => (onlyPublished ? m.is_published : true))
       .sort((a, b) => a.sort_order - b.sort_order);
   }
